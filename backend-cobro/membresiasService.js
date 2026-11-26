@@ -1,6 +1,8 @@
 // No abre conexiones: todas las escrituras usan la transacción del llamador.
 const crypto = require('node:crypto');
 const { imprimirTicket } = require('./ticketService');
+const { validarMixto } = require('./pagoMixto');
+const apartados = require('./apartadosMembresia');
 
 function fallo(message, status = 409) { return Object.assign(new Error(message), { status }); }
 function fechaLocal(d = new Date()) {
@@ -70,12 +72,47 @@ async function validarReagenda(db, reserva, fecha, claseId) {
 }
 function ticketCompra(compra, pago, cliente) {
   return { contexto: 'membresia', folio: pago.folio, fecha: new Date(pago.creado_en).toISOString(), cliente,
-    usuario: pago.usuario, metodoPago: pago.metodo_pago, total: Number(pago.monto),
+    usuario: pago.usuario, metodoPago: pago.metodo_pago, pagos: pago.pagos ?? undefined, total: Number(pago.monto),
     efectivoRecibido: pago.efectivo_recibido == null ? null : Number(pago.efectivo_recibido),
     cambio: pago.cambio == null ? null : Number(pago.cambio), referencia: pago.referencia,
     membresia: compra.condiciones.nombre, fechaInicio: compra.inicio, fechaFin: compra.fin,
     items: [{ descripcion: `Membresía ${compra.condiciones.nombre}`, cantidad: 1, precioUnitario: Number(pago.monto), importe: Number(pago.monto) }] };
 }
+// Forma de pago de una compra: efectivo, tarjeta, transferencia o mixto (efectivo + otro método).
+function datosPago(b, monto) {
+  if (!['efectivo', 'tarjeta', 'transferencia', 'mixto'].includes(b.metodoPago)) throw fallo('Método de pago inválido.', 400);
+  if (b.metodoPago === 'mixto') {
+    const m = validarMixto(b, monto);
+    return { metodo: 'mixto', efectivoRecibido: m.efectivoRecibido, cambio: m.cambio, referencia: m.referencia ? m.referencia.slice(0, 200) : null, pagos: m.pagos };
+  }
+  if (b.metodoPago === 'efectivo') {
+    const r = b.efectivoRecibido;
+    if (typeof r !== 'number' || !Number.isFinite(r) || r < monto) throw fallo('El efectivo recibido no cubre el total.', 400);
+    return { metodo: 'efectivo', efectivoRecibido: r, cambio: Math.round((r - monto) * 100) / 100, referencia: null, pagos: null };
+  }
+  return { metodo: b.metodoPago, efectivoRecibido: null, cambio: null,
+    referencia: b.metodoPago === 'transferencia' ? String(b.referencia || '').slice(0, 200) : null, pagos: null };
+}
+
+// Registra el pago y la compra dentro de la transacción del llamador.
+async function registrarCompra(db, { cliente, solicitudId, membresiaId, opcionId, condiciones, inicio, cobro, usuario }) {
+  if (inicio < fechaLocal()) throw fallo('La compra no puede comenzar en el pasado.', 400);
+  const fin = finVigencia(inicio, condiciones.opcion);
+  const monto = Number(condiciones.opcion.costo);
+  const p = datosPago(cobro, monto);
+  const pago = (await db.query(`INSERT INTO webcobro.pagos
+    (cliente_id, cliente_nombre, monto, metodo_pago, efectivo_recibido, cambio, referencia, folio, usuario${p.pagos ? ', pagos' : ''})
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9${p.pagos ? ', $10::jsonb' : ''}) RETURNING *`, [cliente.id, cliente.nombre, monto, p.metodo,
+    p.efectivoRecibido, p.cambio, p.referencia, `MEM-${crypto.randomBytes(8).toString('hex').toUpperCase()}`, usuario,
+    ...(p.pagos ? [JSON.stringify(p.pagos)] : [])])).rows[0];
+  const compra = (await db.query(`INSERT INTO webcobro.membresias_compras
+    (solicitud_id, cliente_id, catalogo_id, opcion_id, condiciones, fecha_inicio, fecha_fin, pago_id)
+    VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8) RETURNING *,
+    to_char(fecha_inicio, 'YYYY-MM-DD') AS inicio, to_char(fecha_fin, 'YYYY-MM-DD') AS fin`,
+  [solicitudId, cliente.id, membresiaId, opcionId, JSON.stringify(condiciones), inicio, fin, pago.id])).rows[0];
+  return { compra, pago };
+}
+
 function registrarRutas(app, pool, adminApi) {
   async function personal(req, res, next) {
     try {
@@ -88,6 +125,94 @@ function registrarRutas(app, pool, adminApi) {
       next();
     } catch { res.status(503).json({ error: 'Administración no está disponible para validar la sesión.' }); }
   }
+  const nombrePersonal = (req) => `${req.personalMembresias.nombre} ${req.personalMembresias.apellidos || ''}`.trim();
+  const transaccion = async (fn) => {
+    const db = await pool.connect();
+    try { await db.query('BEGIN'); const r = await fn(db); await db.query('COMMIT'); return r; }
+    catch (e) { await db.query('ROLLBACK'); throw e; }
+    finally { db.release(); }
+  };
+  const responderError = (res, e, texto) => {
+    if (!e.status) console.error(texto, e);
+    res.status(e.status || 500).json({ error: e.status ? e.message : texto });
+  };
+
+  // ---------- Membresías apartadas (AP-XXXXX) ----------
+  // Listado: ?estado=apartada|cobrada|cancelada (por defecto todas), ?codigo=AP-12345
+  app.get('/api/membresias/apartadas', personal, async (req, res) => {
+    const filtros = [], valores = [];
+    if (['apartada', 'cobrada', 'cancelada'].includes(req.query.estado)) { valores.push(req.query.estado); filtros.push(`a.estado = $${valores.length}`); }
+    if (req.query.codigo !== undefined) {
+      const codigo = apartados.normalizarCodigoApartado(req.query.codigo);
+      if (!codigo) return res.json([]);
+      valores.push(codigo); filtros.push(`a.codigo = $${valores.length}`);
+    }
+    try {
+      const filas = (await pool.query(`SELECT ${apartados.COLUMNAS} FROM webcobro.membresias_apartadas a
+        JOIN webcobro.clientes cl ON cl.id = a.cliente_id ${filtros.length ? `WHERE ${filtros.join(' AND ')}` : ''}
+        ORDER BY a.id DESC LIMIT 500`, valores)).rows;
+      res.json(filas.map(apartados.aApartado));
+    } catch (e) { responderError(res, e, 'No se pudieron consultar las membresías apartadas.'); }
+  });
+
+  // Apartar desde recepción: { clienteId, membresiaId, opcionId, solicitudId }
+  app.post('/api/membresias/apartadas', personal, async (req, res) => {
+    const b = req.body || {};
+    if (!Number.isSafeInteger(b.clienteId) || !/^[a-f\d]{24}$/.test(b.membresiaId || '') || typeof b.opcionId !== 'string') {
+      return res.status(400).json({ error: 'Selecciona cliente, membresía y opción válidos.' });
+    }
+    try {
+      const respuesta = await fetch(`${adminApi}/membresias/${b.membresiaId}`, { headers: { Authorization: req.headers.authorization }, signal: AbortSignal.timeout(8000) });
+      if (!respuesta.ok) throw fallo('No se pudo validar la membresía del catálogo.', 503);
+      const condiciones = condicionesDe(await respuesta.json(), b.opcionId);
+      const r = await transaccion(db => apartados.crearApartado(db, { clienteId: b.clienteId, membresiaId: b.membresiaId,
+        opcionId: b.opcionId, solicitudId: b.solicitudId, condiciones, origen: 'recepcion' }));
+      res.status(r.repetido ? 200 : 201).json(r.apartado);
+    } catch (e) { responderError(res, e, 'No se pudo apartar la membresía.'); }
+  });
+
+  // Cobrar un apartado: { metodoPago, efectivoRecibido, referencia, payments (mixto), fechaInicio }
+  app.post('/api/membresias/apartadas/:id/cobrar', personal, async (req, res) => {
+    if (!/^\d+$/.test(req.params.id)) return res.status(400).json({ error: 'Apartado inválido.' });
+    const b = req.body || {};
+    try {
+      const r = await transaccion(async db => {
+        const a = await apartados.obtener(db, req.params.id, true);
+        if (!a) throw fallo('Apartado no encontrado.', 404);
+        if (a.estado === 'cancelada') throw fallo('Este apartado fue cancelado: ya no se puede cobrar.');
+        const cliente = (await db.query('SELECT id, nombre, activo FROM webcobro.clientes WHERE id = $1 FOR SHARE', [a.cliente_id])).rows[0];
+        if (a.estado === 'cobrada') {
+          // Reintento: devuelve el mismo comprobante sin cobrar dos veces.
+          const compra = (await db.query(`SELECT *, to_char(fecha_inicio, 'YYYY-MM-DD') AS inicio, to_char(fecha_fin, 'YYYY-MM-DD') AS fin
+            FROM webcobro.membresias_compras WHERE id = $1`, [a.compra_id])).rows[0];
+          const pago = (await db.query('SELECT * FROM webcobro.pagos WHERE id = $1', [compra.pago_id])).rows[0];
+          return { compra, pago, cliente, nuevo: false };
+        }
+        if (!cliente?.activo) throw fallo('El cliente está inactivo: reactívalo antes de cobrar.');
+        const { compra, pago } = await registrarCompra(db, { cliente, solicitudId: a.solicitud_id, membresiaId: a.catalogo_id, opcionId: a.opcion_id,
+          condiciones: a.condiciones, inicio: b.fechaInicio || fechaLocal(), cobro: b, usuario: nombrePersonal(req) });
+        await db.query(`UPDATE webcobro.membresias_apartadas SET estado = 'cobrada', compra_id = $2, actualizado_en = NOW() WHERE id = $1`, [a.id, compra.id]);
+        return { compra, pago, cliente, nuevo: true };
+      });
+      const ticket = ticketCompra(r.compra, r.pago, r.pago.cliente_nombre || r.cliente.nombre);
+      if (r.nuevo) void imprimirTicket(ticket).catch(e => console.error('Impresión de membresía:', e.message));
+      res.status(r.nuevo ? 201 : 200).json({ compraId: r.compra.id, ticket });
+    } catch (e) { responderError(res, e, 'No se pudo cobrar la membresía apartada.'); }
+  });
+
+  app.patch('/api/membresias/apartadas/:id/cancelar', personal, async (req, res) => {
+    if (!/^\d+$/.test(req.params.id)) return res.status(400).json({ error: 'Apartado inválido.' });
+    try {
+      const a = await transaccion(async db => {
+        const actual = await apartados.obtener(db, req.params.id, true);
+        if (!actual) throw fallo('Apartado no encontrado.', 404);
+        if (actual.estado !== 'apartada') throw fallo(actual.estado === 'cobrada' ? 'Este apartado ya se cobró: no se puede cancelar.' : 'Este apartado ya estaba cancelado.');
+        await db.query(`UPDATE webcobro.membresias_apartadas SET estado = 'cancelada', actualizado_en = NOW() WHERE id = $1`, [actual.id]);
+        return apartados.aApartado({ ...actual, estado: 'cancelada' });
+      });
+      res.json(a);
+    } catch (e) { responderError(res, e, 'No se pudo cancelar el apartado.'); }
+  });
   app.get('/api/membresias/catalogo', personal, async (req, res) => {
     try {
       const respuesta = await fetch(`${adminApi}/membresias?estatus=activo`, { headers: { Authorization: req.headers.authorization }, signal: AbortSignal.timeout(8000) });
@@ -146,7 +271,7 @@ function registrarRutas(app, pool, adminApi) {
     const b = req.body || {};
     if (!Number.isSafeInteger(b.clienteId) || b.clienteId < 1 || !/^[a-f\d]{24}$/.test(b.membresiaId || '')
       || typeof b.opcionId !== 'string' || !/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(b.solicitudId || '')) return res.status(400).json({ error: 'Selecciona cliente, membresía y opción válidos.' });
-    if (!['efectivo', 'tarjeta', 'transferencia'].includes(b.metodoPago)) return res.status(400).json({ error: 'Método de pago inválido.' });
+    if (!['efectivo', 'tarjeta', 'transferencia', 'mixto'].includes(b.metodoPago)) return res.status(400).json({ error: 'Método de pago inválido.' });
     let db;
     try {
       db = await pool.connect();
@@ -165,23 +290,8 @@ function registrarRutas(app, pool, adminApi) {
       const respuesta = await fetch(`${adminApi}/membresias/${b.membresiaId}`, { headers: { Authorization: req.headers.authorization }, signal: AbortSignal.timeout(8000) });
       if (!respuesta.ok) throw fallo('No se pudo validar la membresía del catálogo.', 503);
       const condiciones = condicionesDe(await respuesta.json(), b.opcionId);
-      const inicio = b.fechaInicio || fechaLocal();
-      const fin = finVigencia(inicio, condiciones.opcion);
-      if (inicio < fechaLocal()) throw fallo('La compra no puede comenzar en el pasado.', 400);
-      const monto = Number(condiciones.opcion.costo);
-      const recibido = b.efectivoRecibido;
-      if (b.metodoPago === 'efectivo' && (typeof recibido !== 'number' || !Number.isFinite(recibido) || recibido < monto)) throw fallo('El efectivo recibido no cubre el total.', 400);
-      const pago = (await db.query(`INSERT INTO webcobro.pagos
-        (cliente_id, cliente_nombre, monto, metodo_pago, efectivo_recibido, cambio, referencia, folio, usuario)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`, [cliente.id, cliente.nombre, monto, b.metodoPago,
-        b.metodoPago === 'efectivo' ? recibido : null, b.metodoPago === 'efectivo' ? Math.round((recibido - monto) * 100) / 100 : null,
-        b.metodoPago === 'transferencia' ? String(b.referencia || '').slice(0, 200) : null,
-        `MEM-${crypto.randomBytes(8).toString('hex').toUpperCase()}`, `${req.personalMembresias.nombre} ${req.personalMembresias.apellidos || ''}`.trim()])).rows[0];
-      const compra = (await db.query(`INSERT INTO webcobro.membresias_compras
-        (solicitud_id, cliente_id, catalogo_id, opcion_id, condiciones, fecha_inicio, fecha_fin, pago_id)
-        VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8) RETURNING *,
-        to_char(fecha_inicio, 'YYYY-MM-DD') AS inicio, to_char(fecha_fin, 'YYYY-MM-DD') AS fin`,
-      [b.solicitudId, cliente.id, b.membresiaId, b.opcionId, JSON.stringify(condiciones), inicio, fin, pago.id])).rows[0];
+      const { compra, pago } = await registrarCompra(db, { cliente, solicitudId: b.solicitudId, membresiaId: b.membresiaId, opcionId: b.opcionId,
+        condiciones, inicio: b.fechaInicio || fechaLocal(), cobro: b, usuario: nombrePersonal(req) });
       await db.query('COMMIT');
       const ticket = ticketCompra(compra, pago, cliente.nombre);
       void imprimirTicket(ticket).catch(e => console.error('Impresión de membresía:', e.message));
@@ -193,4 +303,4 @@ function registrarRutas(app, pool, adminApi) {
     } finally { db?.release(); }
   });
 }
-module.exports = { registrarRutas, buscarCobertura, validarReagenda, saldo, finVigencia, condicionesDe, ticketCompra };
+module.exports = { registrarRutas, buscarCobertura, validarReagenda, saldo, finVigencia, condicionesDe, ticketCompra, datosPago };

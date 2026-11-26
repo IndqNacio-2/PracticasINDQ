@@ -10,7 +10,8 @@ import { crearConsultasMovil } from './consulta-movil.routes';
 
 const AUDIENCIA = 'clientes-postgres';
 const hash = (texto: string) => createHash('sha256').update(texto).digest('hex');
-const columnas = "c.id, c.nombre, c.correo, c.telefono, c.activo, c.enfermedades, c.lesiones, to_jsonb(c)->>'codigo_usuario' AS codigo_usuario";
+const columnas = "c.id, c.nombre, c.correo, c.telefono, c.activo, c.enfermedades, c.lesiones, to_jsonb(c)->>'codigo_usuario' AS codigo_usuario, "
+    + "to_jsonb(c)->'bloqueo_app' AS bloqueo_app, COALESCE((to_jsonb(c)->>'registro_pendiente')::boolean, FALSE) AS registro_pendiente";
 const fallo = (status: number, message: string) => Object.assign(new Error(message), { status });
 
 export function crearRutasClientesMovil(pool: Pool, secreto: () => string | undefined = () => process.env.CLIENTES_JWT_SECRET) {
@@ -49,8 +50,9 @@ export function crearRutasClientesMovil(pool: Pool, secreto: () => string | unde
         const cliente = await transaccion(async db => {
             const existente = await db.query('SELECT id FROM webcobro.clientes WHERE LOWER(BTRIM(correo)) = $1', [datos.correo]);
             if (existente.rows.length) throw fallo(409, 'Ya existe un cliente con ese correo. Solicita activar su cuenta, no vuelvas a registrarlo.');
-            const r = await db.query(`INSERT INTO webcobro.clientes (nombre, correo, telefono, membresia, enfermedades, lesiones)
-                VALUES ($1, $2, $3, 'Sin membresía', $4::text[], $5::text[]) RETURNING *`,
+            // Autorregistro: queda marcado como hecho en la app y pendiente de terminar en recepción.
+            const r = await db.query(`INSERT INTO webcobro.clientes (nombre, correo, telefono, membresia, enfermedades, lesiones, origen_registro, registro_pendiente)
+                VALUES ($1, $2, $3, 'Sin membresía', $4::text[], $5::text[], 'app', TRUE) RETURNING *`,
             [datos.nombre, datos.correo, datos.telefono ?? '', datos.enfermedades ?? [], datos.lesiones ?? []]);
             await db.query('INSERT INTO webcobro.clientes_acceso_movil (cliente_id, password_hash) VALUES ($1, $2)', [r.rows[0].id, passwordHash]);
             return r.rows[0];
@@ -111,7 +113,7 @@ export function crearRutasClientesMovil(pool: Pool, secreto: () => string | unde
         res.json({ token: firmar(c.id, c.token_version), cliente: perfilCompartido(c) });
     }));
 
-    router.use(['/me', '/clases', '/horarios', '/membresias', '/reservaciones'], asyncHandler(async (req, res, next) => {
+    router.use(['/me', '/clases', '/horarios', '/membresias', '/reservaciones', '/notificaciones'], asyncHandler(async (req, res, next) => {
         let payload: jwt.JwtPayload;
         const secret = clave();
         try {

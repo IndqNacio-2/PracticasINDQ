@@ -6,6 +6,7 @@
  *   http://localhost:3000/pos/api/...    -> Punto de Venta   (backend/)
  *   http://localhost:3000/admin/api/...  -> Administrativa   (backend-administrativa/)
  *   http://localhost:3000/cobro/api/...  -> Cobro            (backend-cobro/)
+ *   http://localhost:3000/movil/api/...  -> App de clientes  (rutas móviles de backend-administrativa)
  *
  * Cada servidor conserva su código y sus rutas internas (/api/...); solo se
  * monta bajo un prefijo para que no se pisen (los tres usan /api/clientes y
@@ -60,6 +61,7 @@ app.get("/", (_request, response) => {
       pos: "/pos/api/health",
       administrativa: "/admin/api/health",
       cobro: "/cobro/api/kpis",
+      movil: "/movil/api/auth/login",
     },
   });
 });
@@ -68,6 +70,13 @@ app.get("/", (_request, response) => {
 app.use("/pos", posApp);
 app.use("/admin", adminApp);
 app.use("/cobro", cobroApp);
+
+// API de la app móvil de clientes: /movil/api/<ruta> es el mismo servicio que
+// /admin/api/movil/<ruta> (registro, login, perfil, horarios, membresías y apartados).
+app.use("/movil/api", (request, response, next) => {
+  request.url = `/api/movil${request.url}`;
+  adminApp(request, response, next);
+});
 
 // Responde 404 para todo lo que no pertenezca a los tres prefijos.
 app.use((_request, response) => {
@@ -79,4 +88,5 @@ app.listen(port, () => {
   console.log(`  Punto de Venta -> http://localhost:${port}/pos/api`);
   console.log(`  Administrativa -> http://localhost:${port}/admin/api`);
   console.log(`  Cobro          -> http://localhost:${port}/cobro/api`);
+  console.log(`  App móvil      -> http://localhost:${port}/movil/api`);
 });

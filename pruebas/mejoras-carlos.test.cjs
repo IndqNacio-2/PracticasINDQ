@@ -26,6 +26,8 @@ function cargarAuth({ usuario = null, modifiedCount = 1 } = {}) {
       if (name === 'jsonwebtoken') return {};
       if (name === '../middleware/auth') return { requireAuth };
       if (name === '../models/Usuarios/usuarios') return modelos;
+      if (name === 'node:crypto') return require('node:crypto');
+      if (name === '../lib/mailer') return { correoConfigurado: () => false, enviarCorreo: async () => {} };
       throw Error(name);
     },
   });

@@ -31,7 +31,7 @@ export interface Cliente {
   enfermedades: string[];
   lesiones: string[];
   membresias: MembresiaComprada[];
-  // Campos que esta versión de la API todavía no registra (se muestran solo si llegan).
+  // Origen del registro (web = recepción, movil = autorregistro en la app) y castigo por inasistencia.
   origenRegistro?: 'web' | 'movil';
   registroPendiente?: boolean;
   bloqueoApp?: { activo?: boolean; desde?: string; motivo?: string; codigoReservacion?: string } | null;
@@ -44,6 +44,8 @@ interface ClienteCobro {
   documentosMenor?: Record<string, boolean> | null;
   membresiasCompradas?: { id: number | string; nombre: string; fechaInicio: string; fechaFin: string }[];
   codigo?: string | null;
+  origenRegistro?: 'web' | 'app'; registroPendiente?: boolean;
+  bloqueoApp?: { activo?: boolean; desde?: string; motivo?: string; codigoReservacion?: string } | null;
 }
 
 /** Cobro guarda el nombre completo en una sola columna: se separa en nombre(s) y apellidos para el formulario. */
@@ -71,6 +73,9 @@ export function aCliente(c: ClienteCobro): Cliente {
     enfermedades: c.enfermedades ?? [],
     lesiones: c.lesiones ?? [],
     membresias: (c.membresiasCompradas ?? []).map((m) => ({ ...m, id: String(m.id) })),
+    origenRegistro: c.origenRegistro === 'app' ? 'movil' : 'web',
+    registroPendiente: c.registroPendiente === true,
+    bloqueoApp: c.bloqueoApp?.activo ? c.bloqueoApp : null,
   };
 }
 
@@ -78,6 +83,8 @@ export interface DatosCliente {
   nombre: string; apellidos: string; correo: string; telefono: string; fechaNacimiento: string; activo: boolean;
   enfermedades: string[]; lesiones: string[];
   menor: { nombreTutor: string; claveElectorTutor: string; validado: boolean; documentos: Record<string, boolean> } | null;
+  /** true cuando recepción termina un registro hecho desde la app. */
+  terminarRegistro?: boolean;
 }
 
 function cuerpoCliente(d: DatosCliente) {
@@ -93,6 +100,7 @@ function cuerpoCliente(d: DatosCliente) {
     claveElectorTutor: d.menor?.claveElectorTutor ?? '',
     estadoDocumentacion: d.menor?.validado ? 'validada' : 'pendiente',
     ...(d.menor ? { documentosMenor: d.menor.documentos } : {}),
+    ...(d.terminarRegistro ? { registroPendiente: false } : {}),
   };
 }
 
@@ -101,6 +109,8 @@ export const clientes = {
   crear: async (d: DatosCliente) => aCliente((await cobro.post<{ cliente: ClienteCobro }>('/clientes', cuerpoCliente(d))).cliente),
   actualizar: async (id: string, d: DatosCliente) => aCliente((await cobro.patch<{ cliente: ClienteCobro }>(`/clientes/${id}`, cuerpoCliente(d))).cliente),
   activo: async (id: string, activo: boolean) => aCliente((await cobro.patch<{ cliente: ClienteCobro }>(`/clientes/${id}`, { activo })).cliente),
+  /** Levanta el bloqueo de la app por inasistencia (recepción o administrador). */
+  desbloquear: async (id: string) => aCliente((await cobro.patch<{ cliente: ClienteCobro }>(`/clientes/${id}/desbloquear-app`)).cliente),
 };
 
 /** Catálogos de enfermedades y lesiones (solo lectura): lo que no esté aquí se guarda como adicional del cliente. */
@@ -198,4 +208,27 @@ export interface Compra {
 export const compras = {
   listar: () => cobro.get<Compra[]>('/membresias/compras'),
   ticket: (id: string) => cobro.get<import('../ui/Cobro').Ticket>(`/membresias/compras/${id}/ticket`),
+};
+
+/* =================== Membresías apartadas (AP) =================== */
+
+export interface Apartado {
+  idApartado: string; codigo: string; idCliente: string; nombreCliente: string; idMembresia: string; idOpcion: string;
+  nombre: string; opcion: Opcion; precio: number; origen: 'recepcion' | 'app'; estado: 'apartada' | 'cobrada' | 'cancelada';
+  idCompra: string | null; fechaCreacion: string;
+}
+
+/** Código de apartado de membresía: AP-12345. */
+export const esCodigoApartado = (c: string) => /^AP-?\d{5}$/i.test(c.trim());
+
+export const apartados = {
+  listar: (estado?: Apartado['estado']) => cobro.get<Apartado[]>(`/membresias/apartadas${estado ? `?estado=${estado}` : ''}`),
+  porCodigo: async (codigo: string) => {
+    const limpio = codigo.trim().toUpperCase().replace(/^AP-?/, 'AP-');
+    return (await cobro.get<Apartado[]>(`/membresias/apartadas?codigo=${encodeURIComponent(limpio)}`))[0] ?? null;
+  },
+  crear: (d: { clienteId: number; membresiaId: string; opcionId: string; solicitudId: string }) => cobro.post<Apartado>('/membresias/apartadas', d),
+  cobrar: (id: string, pago: import('../ui/Cobro').DatosPago & { fechaInicio?: string }) =>
+    cobro.post<{ compraId: string; ticket: import('../ui/Cobro').Ticket }>(`/membresias/apartadas/${id}/cobrar`, pago),
+  cancelar: (id: string) => cobro.patch<Apartado>(`/membresias/apartadas/${id}/cancelar`),
 };

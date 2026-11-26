@@ -13,8 +13,9 @@ import usuarioRoutes from './routes/usuarios.routes';
 import ventaRoutes from './routes/ventas.routes';
 import membresiaRoutes from './routes/membresia.routes';
 import reportesRoutes from './routes/reportes.routes';
-import saludRoutes from './routes/salud.routes';
+import saludRoutes, { enfermedadesRoutes, lesionesRoutes } from './routes/salud.routes';
 import dashboardRoutes from './routes/dashboard.routes';
+import { crearRutasAvisos } from './routes/avisos.routes';
 import { requireAuth, requireRole } from './middleware/auth';
 import { accesoProgramacion } from './middleware/programacion';
 import { connectDB } from './lib/mongo';
@@ -55,7 +56,11 @@ app.use('/api/membresias', membresiaRoutes);
 app.use('/api/reportes', requireAuth, requireRole('administrador'), reportesRoutes);
 // Catálogos de salud (solo lectura) e ingresos del panel administrativo.
 app.use('/api/salud', saludRoutes);
+app.use('/api/enfermedades', enfermedadesRoutes);
+app.use('/api/lesiones', lesionesRoutes);
 app.use('/api/dashboard', dashboardRoutes);
+// Avisos para la app móvil: solo el administrador los envía.
+app.use('/api/avisos', requireAuth, requireRole('administrador'), crearRutasAvisos(pool));
 
 // Exporta la app para que el gateway unificado pueda montarla bajo su prefijo
 // (/admin) en un solo puerto. Con GATEWAY_MODE no abre su propio puerto y un

@@ -38,6 +38,8 @@ async function ejecutar(fn) {
     '../models/Usuarios/usuarios': { Usuario: modelo([{ _id: 'e1' }]) },
     '../models/Horarios/horarios': { Horario: modelo([{ _id: 'h1', capacidadTotal: 3 }]) },
     '../models/Membresia/membresia.model': { Membresia: modelo([{ toJSON: () => ({ idMembresia: 'm1' }) }]) },
+    '../models/Notificaciones/notificacion': { Notificacion: modelo([]) },
+    '../lib/membresias-compartidas': { condicionesDe: () => ({}), apartados: { COLUMNAS: 'a.id', UUID: /^$/, aApartado: (r) => r } },
   });
   const rutas = cargar('backend-administrativa/src/routes/clientes-movil.routes.ts', {
     express, bcryptjs: reqAdmin('bcryptjs'), jsonwebtoken: jwt, 'node:crypto': require('node:crypto'),

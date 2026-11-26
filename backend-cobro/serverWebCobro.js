@@ -184,8 +184,11 @@ const decorarReserva = (r) => {
  * cliente nunca llegó a recepción, así que no hay reembolso ni reagenda.
  * Las reservas pagadas no se tocan: pagar en recepción implica que llegó.
  */
+// El castigo de la app necesita la columna bloqueo_app (db/recepcion-app.sql). Se activa al
+// aplicar el esquema al arrancar; si la migración no se pudo aplicar, solo se marcan inasistencias.
+let columnaBloqueo = false;
 const marcarInasistencias = async (db = pool) => {
-  return flujoReservas.marcarInasistencias(db);
+  return flujoReservas.marcarInasistencias(db, new Date(), columnaBloqueo);
 };
 
 // PQ: reserva cubierta por paquete; NU: reserva sin cobertura. CLI no cambia.
@@ -430,7 +433,8 @@ app.post('/api/reservas', async (req, res) => {
     ]);
     if (type === 'cliente') {
       const socioActual = (await conexion.query(
-        `SELECT nombre, activo, membresia, to_char(vigencia_hasta, 'YYYY-MM-DD') AS vigencia
+        `SELECT nombre, activo, membresia, to_char(vigencia_hasta, 'YYYY-MM-DD') AS vigencia,
+                COALESCE((to_jsonb(clientes)->'bloqueo_app'->>'activo')::boolean, FALSE) AS bloqueado
            FROM webcobro.clientes WHERE id = $1 FOR SHARE`, [clienteId],
       )).rows[0];
       if (!socioActual || !socioActual.activo) {
@@ -438,6 +442,12 @@ app.post('/api/reservas', async (req, res) => {
         return res.status(409).json({ error: 'El socio ya no esta disponible o vigente para la fecha de la sesion.' });
       }
       clienteNombre = socioActual.nombre;
+      // Castigo por inasistencia: quien no asistió ni canceló no puede reservar desde la app
+      // hasta que recepción lo valide. En recepción sí se le puede reservar.
+      if (origen === 'app' && socioActual.bloqueado) {
+        await conexion.query('ROLLBACK');
+        return res.status(403).json({ error: 'No asististe a una clase reservada y no la cancelaste. Acude a recepción para que validen tu cuenta y puedas volver a reservar desde la app.' });
+      }
       const tieneCompras = (await conexion.query('SELECT 1 FROM webcobro.membresias_compras WHERE cliente_id = $1 LIMIT 1', [clienteId])).rowCount > 0;
       if (!tieneCompras && socioActual.vigencia && socioActual.vigencia < fecha) {
         await conexion.query('ROLLBACK');
@@ -534,6 +544,9 @@ app.get('/api/clientes', async (req, res) => {
     `SELECT id, nombre, membresia, telefono, correo, activo, enfermedades, lesiones,
              to_char(fecha_nacimiento, 'YYYY-MM-DD') AS "fechaNacimiento",
              nombre_tutor AS "nombreTutor", clave_elector_tutor AS "claveElectorTutor", estado_documentacion AS "estadoDocumentacion", to_jsonb(clientes)->'documentos_menor' AS "documentosMenor",
+             COALESCE(to_jsonb(clientes)->>'origen_registro', 'web') AS "origenRegistro",
+             COALESCE((to_jsonb(clientes)->>'registro_pendiente')::boolean, FALSE) AS "registroPendiente",
+             to_jsonb(clientes)->'bloqueo_app' AS "bloqueoApp",
             EXISTS (SELECT 1 FROM webcobro.membresias_compras mc WHERE mc.cliente_id = webcobro.clientes.id) AS "tieneCompras",
              COALESCE((SELECT jsonb_agg(jsonb_build_object(
                'id', mc.id, 'nombre', mc.condiciones->>'nombre',
@@ -614,6 +627,9 @@ app.post('/api/clientes', async (req, res) => {
        RETURNING id, nombre, membresia, telefono, correo, activo, enfermedades, lesiones,
                  to_char(fecha_nacimiento, 'YYYY-MM-DD') AS "fechaNacimiento",
                  nombre_tutor AS "nombreTutor", clave_elector_tutor AS "claveElectorTutor", estado_documentacion AS "estadoDocumentacion", to_jsonb(clientes)->'documentos_menor' AS "documentosMenor",
+             COALESCE(to_jsonb(clientes)->>'origen_registro', 'web') AS "origenRegistro",
+             COALESCE((to_jsonb(clientes)->>'registro_pendiente')::boolean, FALSE) AS "registroPendiente",
+             to_jsonb(clientes)->'bloqueo_app' AS "bloqueoApp",
                  COALESCE(to_jsonb(clientes)->>'codigo_usuario', 'CLI-' || id::text) AS codigo,
                  to_char(vigencia_hasta, 'YYYY-MM-DD') AS vigencia_hasta`,
       [nombre.trim(), plan, tel, correoLimpio || null, activo === false ? false : true, vig, salud.enfermedades ?? [], salud.lesiones ?? [], menor.fechaNacimiento, menor.nombreTutor, menor.claveElectorTutor, menor.estadoDocumentacion, ...(codigoUsuario ? [codigoUsuario] : [])],
@@ -986,6 +1002,8 @@ app.patch('/api/clientes/:id', async (req, res) => {
     valores.push(JSON.stringify(documentos));
     campos.push(`documentos_menor = $${valores.length}::jsonb`);
   }
+  // Recepción termina el registro hecho desde la app (solo se puede marcar como terminado).
+  if (req.body?.registroPendiente === false) campos.push('registro_pendiente = FALSE');
 
   if (campos.length === 0) {
     return res.status(400).json({ error: 'No hay cambios para guardar.' });
@@ -998,6 +1016,9 @@ app.patch('/api/clientes/:id', async (req, res) => {
        RETURNING id, nombre, membresia, telefono, correo, activo, enfermedades, lesiones,
                  to_char(fecha_nacimiento, 'YYYY-MM-DD') AS "fechaNacimiento",
                  nombre_tutor AS "nombreTutor", clave_elector_tutor AS "claveElectorTutor", estado_documentacion AS "estadoDocumentacion", to_jsonb(clientes)->'documentos_menor' AS "documentosMenor",
+             COALESCE(to_jsonb(clientes)->>'origen_registro', 'web') AS "origenRegistro",
+             COALESCE((to_jsonb(clientes)->>'registro_pendiente')::boolean, FALSE) AS "registroPendiente",
+             to_jsonb(clientes)->'bloqueo_app' AS "bloqueoApp",
                  COALESCE(to_jsonb(clientes)->>'codigo_usuario', 'CLI-' || id::text) AS codigo,
                  to_char(vigencia_hasta, 'YYYY-MM-DD') AS vigencia_hasta`,
       valores,
@@ -1005,6 +1026,46 @@ app.patch('/api/clientes/:id', async (req, res) => {
   ).rows[0];
 
   res.json({ mensaje: 'Cliente actualizado', cliente: actualizado });
+});
+
+/*
+ * Castigo por inasistencia: recepción o el administrador validan al cliente y vuelve a poder
+ * reservar desde la app. Se conserva quién lo levantó y cuándo.
+ */
+app.patch('/api/clientes/:id/desbloquear-app', async (req, res) => {
+  if (!['administrador', 'recepcion'].includes(req.personal.rol)) {
+    return res.status(403).json({ error: 'Solo recepción o el administrador pueden levantar el bloqueo.' });
+  }
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ error: 'El id del cliente no es válido.' });
+  let quien = '';
+  try {
+    const r = await fetch(`${ADMIN_API}/auth/me`, { headers: { Authorization: req.headers.authorization }, signal: AbortSignal.timeout(8000) });
+    if (r.ok) { const { user } = await r.json(); quien = `${user?.nombre ?? ''} ${user?.apellidos ?? ''}`.trim(); }
+  } catch { /* el nombre es informativo: si administración no responde, se guarda vacío */ }
+  const r = await pool.query(
+    `UPDATE webcobro.clientes
+        SET bloqueo_app = bloqueo_app || jsonb_build_object('activo', FALSE, 'levantadoPor', $2::text, 'fechaLevantado', NOW())
+      WHERE id = $1 AND COALESCE((bloqueo_app->>'activo')::boolean, FALSE)
+      RETURNING id`, [id, quien],
+  );
+  if (!r.rowCount) {
+    const existe = await pool.query('SELECT 1 FROM webcobro.clientes WHERE id = $1', [id]);
+    return existe.rowCount
+      ? res.status(409).json({ error: 'Este cliente no tiene bloqueo para reservar.' })
+      : res.status(404).json({ error: 'El cliente no existe.' });
+  }
+  const cliente = (await pool.query(`SELECT id, nombre, membresia, telefono, correo, activo, enfermedades, lesiones,
+      to_char(fecha_nacimiento, 'YYYY-MM-DD') AS "fechaNacimiento",
+      nombre_tutor AS "nombreTutor", clave_elector_tutor AS "claveElectorTutor", estado_documentacion AS "estadoDocumentacion",
+      to_jsonb(clientes)->'documentos_menor' AS "documentosMenor",
+      COALESCE(to_jsonb(clientes)->>'origen_registro', 'web') AS "origenRegistro",
+      COALESCE((to_jsonb(clientes)->>'registro_pendiente')::boolean, FALSE) AS "registroPendiente",
+      to_jsonb(clientes)->'bloqueo_app' AS "bloqueoApp",
+      COALESCE(to_jsonb(clientes)->>'codigo_usuario', 'CLI-' || id::text) AS codigo,
+      to_char(vigencia_hasta, 'YYYY-MM-DD') AS vigencia_hasta
+    FROM webcobro.clientes WHERE id = $1`, [id])).rows[0];
+  res.json({ mensaje: 'Bloqueo levantado', cliente });
 });
 
 // Compatibilidad con clientes antiguos: DELETE ahora aplica una baja lógica.
@@ -1354,6 +1415,9 @@ const aplicarEsquema = async () => {
   await consultaOriginal(fs.readFileSync(path.join(__dirname, 'db', 'codigo-cliente.sql'), 'utf8'));
   await consultaOriginal(fs.readFileSync(path.join(__dirname, 'db', 'menores-clientes.sql'), 'utf8'));
   await consultaOriginal(fs.readFileSync(path.join(__dirname, 'db', 'codigos-reservas.sql'), 'utf8'));
+  await consultaOriginal(fs.readFileSync(path.join(__dirname, 'db', 'recepcion-app.sql'), 'utf8'));
+  columnaDocumentos = null; // La columna documentos_menor ya existe: se vuelve a consultar.
+  columnaBloqueo = true;
 };
 
 // Revisa cada minuto las clases que ya pasaron para marcar inasistencias,

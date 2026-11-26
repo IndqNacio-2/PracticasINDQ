@@ -4,6 +4,7 @@ import { Icon, type IconName } from '../ui/Icon';
 import { admin } from '../lib/api';
 import { cerrarSesion, guardarSesion, inicioDe, LOGIN_PATH, MODULOS_POR_ROL, puede, ROL_NOMBRE, token, usuarioGuardado, type Modulo, type Usuario } from '../lib/session';
 import { fechaLarga, iniciales } from '../lib/format';
+import { CambiarPassword } from '../ui/CambiarPassword';
 
 export const MODULO_INFO: Record<Modulo, { label: string; icon: IconName; titulo?: string }> = {
   dashboard: { label: 'Dashboard', icon: 'dashboard' },
@@ -31,6 +32,15 @@ export const useSesion = () => useContext(SesionCtx)!;
 
 const INACTIVIDAD_MS = 30 * 60_000;
 
+/** Fecha de vencimiento (ms) del token guardado; si no se puede leer, 24 horas desde ahora. */
+function vencimientoToken(): number {
+  try {
+    const exp = JSON.parse(atob(token().split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp;
+    if (Number.isFinite(exp)) return exp * 1000;
+  } catch { /* token ilegible: se usa el valor por defecto */ }
+  return Date.now() + 24 * 3600_000;
+}
+
 export function AppShell({ modulo, children }: { modulo: Modulo; children: ReactNode }) {
   const nav = useNavigate();
   const loc = useLocation();
@@ -38,6 +48,7 @@ export function AppShell({ modulo, children }: { modulo: Modulo; children: React
   const [validado, setValidado] = useState(false);
   const [mini, setMini] = useState(() => localStorage.getItem('nu_menu_mini') === '1');
   const [ahora, setAhora] = useState(new Date());
+  const [cambiarPw, setCambiarPw] = useState(false);
 
   // Valida la sesión con el servidor (rol y estatus actuales).
   useEffect(() => {
@@ -52,9 +63,15 @@ export function AppShell({ modulo, children }: { modulo: Modulo; children: React
   // Reloj de la barra superior.
   useEffect(() => { const t = setInterval(() => setAhora(new Date()), 30_000); return () => clearInterval(t); }, []);
 
-  // Cierre por inactividad (30 minutos sin actividad).
+  // Cierre por inactividad (30 minutos sin actividad). El checador es una pantalla fija:
+  // no se cierra por inactividad, sino cuando vence su sesión (1 día).
   useEffect(() => {
     let t: ReturnType<typeof setTimeout>;
+    if (usuarioGuardado()?.rol === 'checador') {
+      const restante = vencimientoToken() - Date.now();
+      t = setTimeout(() => { cerrarSesion(); window.location.assign(LOGIN_PATH); }, Math.max(0, Math.min(restante, 2 ** 31 - 1)));
+      return () => clearTimeout(t);
+    }
     const reiniciar = () => {
       clearTimeout(t);
       t = setTimeout(() => { cerrarSesion('inactividad'); window.location.assign(LOGIN_PATH); }, INACTIVIDAD_MS);
@@ -96,6 +113,7 @@ export function AppShell({ modulo, children }: { modulo: Modulo; children: React
             </nav>
             <div className="foot">
               <div className="me"><i>{ini}</i><div><b>{nombre}</b><small>{ROL_NOMBRE[usuario.rol]}</small></div></div>
+              <button className="out nu-pw" onClick={() => setCambiarPw(true)}><Icon n="candado" />Cambiar contraseña</button>
               <button className="out" onClick={salir}><Icon n="salir" />Cerrar sesión</button>
             </div>
           </aside>
@@ -114,6 +132,7 @@ export function AppShell({ modulo, children }: { modulo: Modulo; children: React
           <div className="wrap">{children}</div>
         </main>
       </div>
+      {!soloChecador && <CambiarPassword open={cambiarPw} onClose={() => setCambiarPw(false)} />}
     </SesionCtx.Provider>
   );
 }

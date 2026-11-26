@@ -269,7 +269,7 @@ export default function Reservaciones() {
         <p className="shint">Si el cliente tiene una membresía vigente que cubre la clase, se usa automáticamente. Si no, la clase queda por pagar en recepción.</p>
       </Drawer>
 
-      <CobroDrawer open={!!cobrar} onClose={() => setCobrar(null)} titulo="Cobrar clase" sub={cobrar?.codigo} total={cobrar?.precio ?? 0} onCobrar={cobrarReserva}
+      <CobroDrawer mixto open={!!cobrar} onClose={() => setCobrar(null)} titulo="Cobrar clase" sub={cobrar?.codigo} total={cobrar?.precio ?? 0} onCobrar={cobrarReserva}
         resumen={cobrar && <div className="rsum" style={{ paddingTop: 0 }}><Avatar texto={iniciales(cobrar.nombreCliente)} size={42} /><div><b>{cobrar.nombreCliente}</b><small>Reservación <span className="rcode">{cobrar.codigo}</span></small></div>
           <div className="rline"><span><b>{cobrar.clase}</b></span><span>{cobrar.fechaClase} · {hora12(horas(cobrar.horaClase).ini)}</span><span>con {cobrar.entrenador}</span></div></div>} />
       <TicketDialog ticket={ticket} onClose={() => setTicket(null)} />

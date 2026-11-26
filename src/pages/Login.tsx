@@ -105,10 +105,7 @@ export default function Login() {
       setAhora(Date.now());
       mostrarToast('Enlace enviado', `Revisa la bandeja de entrada de ${correoOlvido.trim()}.`);
     } catch (err) {
-      // Si el servidor no tiene habilitada la recuperación por correo, se orienta a la persona.
-      mostrarToast('No se pudo enviar', (err as { status?: number }).status === 404
-        ? 'La recuperación por correo no está disponible. Pide al administrador del club que restablezca tu contraseña.'
-        : mensajeError(err));
+      mostrarToast('No se pudo enviar', mensajeError(err));
     }
   };
 

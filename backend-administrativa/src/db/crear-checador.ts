@@ -1,17 +1,14 @@
 import 'dotenv/config';
 import { randomBytes } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
-import { parse } from 'dotenv';
 import { Usuario } from '../models/Usuarios/usuarios';
 
-// Alta exclusiva y repetible: no carga semillas ni cambia contraseñas existentes.
+// Alta exclusiva y repetible de la cuenta del reloj checador: no carga semillas ni cambia
+// contraseñas existentes. El acceso al checador se decide por el rol 'checador' del usuario,
+// así que no hay que tocar ningún .env. También se puede crear desde la pantalla Usuarios.
 async function main() {
     if (!process.env.MONGO_URI) throw new Error('Falta MONGO_URI');
-    const envPath = fileURLToPath(new URL('../../../backend-cobro/.env', import.meta.url));
-    const contenido = readFileSync(envPath, 'utf8');
     const correo = 'checador@gymfit.mx';
     await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 10000 });
     try {
@@ -25,20 +22,11 @@ async function main() {
             password = randomBytes(18).toString('base64url');
             usuario = await Usuario.create({
                 nombre: 'Reloj', apellidos: 'Checador', correo, rol: 'checador',
-                estatus: 'activo', codigoAcceso: `KIOSK-${randomBytes(8).toString('hex').toUpperCase()}`,
+                estatus: 'activo', codigoAcceso: `CHE${Date.now().toString().slice(-6)}`,
                 password: await bcrypt.hash(password, 12),
             });
         }
-        const id = String(usuario._id);
-        const clave = 'CHECADOR_USUARIOS_AUTORIZADOS';
-        const ids = new Set((parse(contenido)[clave] || '').split(',').map(v => v.trim()).filter(Boolean));
-        ids.add(id);
-        const linea = `${clave}=${[...ids].join(',')}`;
-        const actualizado = /^\s*CHECADOR_USUARIOS_AUTORIZADOS\s*=.*$/m.test(contenido)
-            ? contenido.replace(/^\s*CHECADOR_USUARIOS_AUTORIZADOS\s*=.*$/m, linea)
-            : `${contenido.trimEnd()}\n${linea}\n`;
-        writeFileSync(envPath, actualizado, 'utf8');
-        console.log(JSON.stringify({ correo, id, rol: usuario.rol, password: password ?? 'Sin cambios: cuenta existente', autorizacion: 'Configurada; reiniciar backend de cobro/gateway' }));
+        console.log(JSON.stringify({ correo, id: String(usuario._id), rol: usuario.rol, password: password ?? 'Sin cambios: cuenta existente' }));
     } finally {
         await mongoose.disconnect();
     }

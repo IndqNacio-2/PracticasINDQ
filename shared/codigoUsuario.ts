@@ -1,5 +1,5 @@
 export const PREFIJOS_USUARIO = {
-  administrador: 'ADM', entrenador: 'ENT', recepcion: 'REC', vendedor: 'VEN',
+  administrador: 'ADM', entrenador: 'ENT', recepcion: 'REC', vendedor: 'VEN', checador: 'CHE',
 } as const;
 
 export type RolCodigo = keyof typeof PREFIJOS_USUARIO;

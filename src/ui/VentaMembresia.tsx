@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { cobro, mensajeError } from '../lib/api';
-import { clientes as apiClientes, type Cliente } from '../lib/datos';
+import { apartados as apartadosApi, clientes as apiClientes, type Apartado, type Cliente } from '../lib/datos';
 import { coincideNombre, fechaCorta, hoyClave, money, uuid } from '../lib/format';
-import { CobroDrawer, type Ticket } from './Cobro';
+import { CobroDrawer, type DatosPago, type Ticket } from './Cobro';
 import { Field, useFeedback } from './kit';
 import { Icon } from './Icon';
 
@@ -21,7 +21,11 @@ export const optVigencia = (o: Opcion) => {
 };
 
 /** Vende una membresía en recepción: elige cliente y presentación, cobra y entrega el comprobante. */
-export function VentaMembresia({ open, onClose, membresia, onVendida }: { open: boolean; onClose: () => void; membresia: Membresia | null; onVendida: (t: Ticket) => void }) {
+export function VentaMembresia({ open, onClose, membresia, onVendida, onApartada }: {
+  open: boolean; onClose: () => void; membresia: Membresia | null; onVendida: (t: Ticket) => void;
+  /** Si se recibe, se ofrece apartar la membresía para cobrarla después (código AP). */
+  onApartada?: (a: Apartado) => void;
+}) {
   const { toast } = useFeedback();
   const [clientes, setClientes] = useState<ClienteMin[]>([]);
   const [q, setQ] = useState('');
@@ -29,6 +33,7 @@ export function VentaMembresia({ open, onClose, membresia, onVendida }: { open: 
   const [op, setOp] = useState<string>('');
   const [inicio, setInicio] = useState(hoyClave());
   const [solicitud, setSolicitud] = useState(uuid());
+  const [apartando, setApartando] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -40,7 +45,18 @@ export function VentaMembresia({ open, onClose, membresia, onVendida }: { open: 
   const sugeridos = useMemo(() => (q.trim() ? clientes.filter((c) => coincideNombre(`${c.nombre} ${c.apellidos}`, q)).slice(0, 6) : []), [q, clientes]);
   const opcion = membresia?.opciones.find((o) => o.id === op);
 
-  const cobrar = async (p: { metodoPago: string; efectivoRecibido?: number; referencia?: string }) => {
+  const apartar = async () => {
+    if (!cli || !membresia || !opcion) { toast('Faltan datos', 'Elige el cliente y la presentación.', 'error'); return; }
+    setApartando(true);
+    try {
+      const a = await apartadosApi.crear({ clienteId: Number(cli.idUsuario), membresiaId: membresia.idMembresia, opcionId: opcion.id, solicitudId: solicitud });
+      toast('Membresía apartada', `${cli.nombre} ${cli.apellidos}: código ${a.codigo}. Se cobra cuando el cliente pague.`);
+      onApartada?.(a);
+    } catch (e) { toast('No se pudo apartar', mensajeError(e), 'error'); }
+    finally { setApartando(false); }
+  };
+
+  const cobrar = async (p: DatosPago) => {
     if (!cli || !membresia || !opcion) { toast('Faltan datos', 'Elige el cliente y la presentación.', 'error'); return; }
     try {
       const r = await cobro.post<{ compraId: string; ticket: Ticket }>('/membresias/compras', {
@@ -52,7 +68,13 @@ export function VentaMembresia({ open, onClose, membresia, onVendida }: { open: 
   };
 
   return (
-    <CobroDrawer open={open} onClose={onClose} titulo="Vender membresía" sub={membresia?.nombre} total={Number(opcion?.costo ?? 0)} onCobrar={cobrar}
+    <CobroDrawer mixto open={open} onClose={onClose} titulo="Vender membresía" sub={membresia?.nombre} total={Number(opcion?.costo ?? 0)} onCobrar={cobrar}
+      extra={onApartada && (
+        <div className="stbox" style={{ marginBottom: 18 }}><span className="sti"><Icon n="reloj" /></span>
+          <span><b style={{ color: 'var(--ink)' }}>¿Pagará después?</b> Aparta la membresía con un código AP y cóbrala cuando el cliente regrese.
+            <button type="button" className="btn line sm" style={{ marginTop: 8, display: 'flex' }} disabled={apartando} onClick={apartar}>
+              {apartando ? <span className="nu-spin" /> : <Icon n="calendario" />}Apartar sin cobrar</button></span></div>
+      )}
       resumen={<>
         <Field label="Cliente" req>
           {cli ? (
