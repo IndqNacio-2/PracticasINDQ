@@ -87,8 +87,8 @@ pool.query = (texto, parametros) => {
 // Reglas de reservaciones (Release 1.2.0)
 // ===================================================================
 
-// Horas que tiene el cliente para cancelar, contadas desde que hizo la
-// reservación. Cancelar no genera reembolso.
+// Anticipación mínima para cancelar: hasta 24 horas antes de que inicie la
+// clase. Cancelar no genera reembolso.
 const VENTANA_CANCELACION_HORAS = 24;
 // Estados que ya no apartan lugar ni cuentan como reservación activa.
 const ESTADOS_INACTIVOS = ['cancelado', 'no_asistio'];
@@ -133,9 +133,9 @@ const MOTIVO_POR_ESTADO = {
 const reglasDeReserva = (r, ahora = new Date()) => {
   const inicio = inicioDeClase(r.fecha, r.time);
   const yaInicio = inicio ? inicio.getTime() <= ahora.getTime() : false;
-  const creado = r.creadoEn ? new Date(r.creadoEn) : null;
-  const cancelableHasta = creado
-    ? new Date(creado.getTime() + VENTANA_CANCELACION_HORAS * 3600 * 1000)
+  // Se puede cancelar hasta 24 horas ANTES de que inicie la clase.
+  const cancelableHasta = inicio
+    ? new Date(inicio.getTime() - VENTANA_CANCELACION_HORAS * 3600 * 1000)
     : null;
   const motivoEstado = MOTIVO_POR_ESTADO[r.status] ?? null;
 
@@ -146,7 +146,7 @@ const reglasDeReserva = (r, ahora = new Date()) => {
   // La lista de espera no aparta lugar: se puede abandonar en cualquier momento.
   if (!motivoNoCancelar && r.capacityStatus !== 'espera' && cancelableHasta
       && ahora.getTime() > cancelableHasta.getTime()) {
-    motivoNoCancelar = `El plazo de ${VENTANA_CANCELACION_HORAS} horas para cancelar venció el ${cancelableHasta.toLocaleString('es-MX')}.`;
+    motivoNoCancelar = `Ya no se puede cancelar: faltan menos de ${VENTANA_CANCELACION_HORAS} horas para la clase (se podía hasta el ${cancelableHasta.toLocaleString('es-MX')}).`;
   }
 
   let motivoNoReagendar = motivoEstado;
@@ -284,7 +284,7 @@ app.get('/api/reservas/codigo/:codigo', async (req, res) => {
 });
 
 //POST para registrar una reservacion nueva (socio registrado o visitante)
-app.post('/api/reservas', async (req, res) => {
+const crearReserva = async (req, res) => {
   // 'price' NO se usa: el precio lo calcula el servidor con la tarifa de la
   // clase (ver validacion 7). Solo se aceptan 'client', 'type', 'class',
   // 'time', 'fecha', 'horarioId' y 'origen' ('recepcion' o 'app').
@@ -409,15 +409,11 @@ app.post('/api/reservas', async (req, res) => {
     }
 
     // Premium vigente y activo: no paga. El resto paga la tarifa de la clase.
+    // La reserva se crea "pendiente" y se cobra después en el punto de venta con su código;
+    // la cobertura por membresía se revisa más abajo, ya dentro de la transacción.
     precioFinal = socio && socio.membresia === 'Premium' ? 0 : monto;
-    if (precioFinal <= 0 && socio && socio.membresia !== 'Premium') {
-      return res.status(400).json({ error: 'El socio debe pagar la tarifa de la clase.' });
-    }
   } else {
-    // visitante: siempre paga
-    if (monto <= 0) {
-      return res.status(400).json({ error: 'El visitante debe pagar la tarifa de la clase.' });
-    }
+    // Visitante: paga la tarifa en el punto de venta.
     precioFinal = monto;
   }
 
@@ -537,7 +533,8 @@ app.post('/api/reservas', async (req, res) => {
   } finally {
     conexion.release();
   }
-});
+};
+app.post('/api/reservas', crearReserva);
 //GET para clientes para llenar tabla del dashboard
 app.get('/api/clientes', async (req, res) => {
   const resultado = await pool.query(
@@ -545,7 +542,6 @@ app.get('/api/clientes', async (req, res) => {
              to_char(fecha_nacimiento, 'YYYY-MM-DD') AS "fechaNacimiento",
              nombre_tutor AS "nombreTutor", clave_elector_tutor AS "claveElectorTutor", estado_documentacion AS "estadoDocumentacion", to_jsonb(clientes)->'documentos_menor' AS "documentosMenor",
              COALESCE(to_jsonb(clientes)->>'origen_registro', 'web') AS "origenRegistro",
-             COALESCE((to_jsonb(clientes)->>'registro_pendiente')::boolean, FALSE) AS "registroPendiente",
              to_jsonb(clientes)->'bloqueo_app' AS "bloqueoApp",
             EXISTS (SELECT 1 FROM webcobro.membresias_compras mc WHERE mc.cliente_id = webcobro.clientes.id) AS "tieneCompras",
              COALESCE((SELECT jsonb_agg(jsonb_build_object(
@@ -558,7 +554,12 @@ app.get('/api/clientes', async (req, res) => {
              to_char(vigencia_hasta, 'YYYY-MM-DD') AS vigencia_hasta
        FROM webcobro.clientes ORDER BY id`,
   );
-  res.json(resultado.rows);
+  // appActiva: el cliente ya tiene contraseña en la app (se registró ahí o activó su cuenta).
+  // La tabla de acceso móvil se crea aparte (scripts/clientes-movil.sql); sin ella se omite el dato.
+  const acceso = (await pool.query(`SELECT to_regclass('webcobro.clientes_acceso_movil') AS t`)).rows[0].t
+    ? new Set((await pool.query('SELECT cliente_id FROM webcobro.clientes_acceso_movil WHERE password_hash IS NOT NULL')).rows.map((r) => r.cliente_id))
+    : null;
+  res.json(acceso ? resultado.rows.map((c) => ({ ...c, appActiva: acceso.has(c.id) })) : resultado.rows);
 });
 
 /*
@@ -628,7 +629,6 @@ app.post('/api/clientes', async (req, res) => {
                  to_char(fecha_nacimiento, 'YYYY-MM-DD') AS "fechaNacimiento",
                  nombre_tutor AS "nombreTutor", clave_elector_tutor AS "claveElectorTutor", estado_documentacion AS "estadoDocumentacion", to_jsonb(clientes)->'documentos_menor' AS "documentosMenor",
              COALESCE(to_jsonb(clientes)->>'origen_registro', 'web') AS "origenRegistro",
-             COALESCE((to_jsonb(clientes)->>'registro_pendiente')::boolean, FALSE) AS "registroPendiente",
              to_jsonb(clientes)->'bloqueo_app' AS "bloqueoApp",
                  COALESCE(to_jsonb(clientes)->>'codigo_usuario', 'CLI-' || id::text) AS codigo,
                  to_char(vigencia_hasta, 'YYYY-MM-DD') AS vigencia_hasta`,
@@ -650,7 +650,7 @@ app.post('/api/clientes', async (req, res) => {
  * El tablero de cobro oculta las canceladas y el módulo administrativo las
  * lista en sus filtros ("Canceladas" / "Asistidas").
  */
-app.patch('/api/reservas/:id', async (req, res) => {
+const actualizarReserva = async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id)) {
     return res.status(400).json({ error: 'El id de la reservación no es válido.' });
@@ -704,8 +704,7 @@ app.patch('/api/reservas/:id', async (req, res) => {
       return res.status(409).json({ error: 'No se puede confirmar asistencia mientras el cliente siga en lista de espera.' });
     }
 
-    // Cancelación: solo dentro de las 24 horas siguientes a la reservación,
-    // antes de que inicie la clase, y sin reembolso (el pago, si lo hubo, se
+    // Cancelación: solo hasta 24 horas antes de que inicie la clase, y sin reembolso (el pago, si lo hubo, se
     // conserva en webcobro.pagos).
     if (status === 'cancelado') {
       const { motivoNoCancelar } = reglasDeReserva(existente);
@@ -750,7 +749,8 @@ app.patch('/api/reservas/:id', async (req, res) => {
   } finally {
     conexion.release();
   }
-});
+};
+app.patch('/api/reservas/:id', actualizarReserva);
 
 /*
  * POST para reagendar una reservación: solo UNA vez y sin costo.
@@ -765,7 +765,7 @@ app.patch('/api/reservas/:id', async (req, res) => {
  *  - El precio y el pago, si ya lo hubo, se conservan: reagendar no cuesta.
  *  - El lugar que se libera se ofrece a la primera persona en lista de espera.
  */
-app.post('/api/reservas/:id/reagendar', async (req, res) => {
+const reagendarReserva = async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id)) {
     return res.status(400).json({ error: 'El id de la reservación no es válido.' });
@@ -900,7 +900,8 @@ app.post('/api/reservas/:id/reagendar', async (req, res) => {
   } finally {
     conexion.release();
   }
-});
+};
+app.post('/api/reservas/:id/reagendar', reagendarReserva);
 
 /*
  * PATCH para editar un cliente (nombre, membresía, teléfono, correo, activo,
@@ -1002,8 +1003,6 @@ app.patch('/api/clientes/:id', async (req, res) => {
     valores.push(JSON.stringify(documentos));
     campos.push(`documentos_menor = $${valores.length}::jsonb`);
   }
-  // Recepción termina el registro hecho desde la app (solo se puede marcar como terminado).
-  if (req.body?.registroPendiente === false) campos.push('registro_pendiente = FALSE');
 
   if (campos.length === 0) {
     return res.status(400).json({ error: 'No hay cambios para guardar.' });
@@ -1017,7 +1016,6 @@ app.patch('/api/clientes/:id', async (req, res) => {
                  to_char(fecha_nacimiento, 'YYYY-MM-DD') AS "fechaNacimiento",
                  nombre_tutor AS "nombreTutor", clave_elector_tutor AS "claveElectorTutor", estado_documentacion AS "estadoDocumentacion", to_jsonb(clientes)->'documentos_menor' AS "documentosMenor",
              COALESCE(to_jsonb(clientes)->>'origen_registro', 'web') AS "origenRegistro",
-             COALESCE((to_jsonb(clientes)->>'registro_pendiente')::boolean, FALSE) AS "registroPendiente",
              to_jsonb(clientes)->'bloqueo_app' AS "bloqueoApp",
                  COALESCE(to_jsonb(clientes)->>'codigo_usuario', 'CLI-' || id::text) AS codigo,
                  to_char(vigencia_hasta, 'YYYY-MM-DD') AS vigencia_hasta`,
@@ -1060,7 +1058,6 @@ app.patch('/api/clientes/:id/desbloquear-app', async (req, res) => {
       nombre_tutor AS "nombreTutor", clave_elector_tutor AS "claveElectorTutor", estado_documentacion AS "estadoDocumentacion",
       to_jsonb(clientes)->'documentos_menor' AS "documentosMenor",
       COALESCE(to_jsonb(clientes)->>'origen_registro', 'web') AS "origenRegistro",
-      COALESCE((to_jsonb(clientes)->>'registro_pendiente')::boolean, FALSE) AS "registroPendiente",
       to_jsonb(clientes)->'bloqueo_app' AS "bloqueoApp",
       COALESCE(to_jsonb(clientes)->>'codigo_usuario', 'CLI-' || id::text) AS codigo,
       to_char(vigencia_hasta, 'YYYY-MM-DD') AS vigencia_hasta
@@ -1371,6 +1368,53 @@ app.get('/api/kpis', async (req, res) => {
 // Asistencia adaptada del commit 948c1a5, aislada del cobro y las reservas.
 const { montarAsistencia } = require('./asistenciaService');
 const { accesoChecador } = require('./accesoChecador');
+/*
+ * Reservaciones de la app móvil de clientes. Son las MISMAS funciones que usa recepción
+ * (crearReserva, actualizarReserva, reagendarReserva): cupo, lista de espera, límite de 3,
+ * cobertura por membresía, bloqueo por inasistencia y reglas de cancelar/reagendar.
+ * No son rutas HTTP: el gateway las entrega a las rutas /movil/api, que ya autenticaron
+ * al cliente; aquí solo se valida que la reservación sea suya.
+ */
+const ejecutar = async (handler, { params = {}, body = {} }) => {
+  const salida = { status: 200, body: null };
+  const res = {
+    status(codigo) { salida.status = codigo; return res; },
+    json(datos) { salida.body = datos; return res; },
+  };
+  await handler({ params, body, headers: {} }, res);
+  return salida;
+};
+const reservaDelCliente = async (clienteId, id) => (Number.isSafeInteger(id) && id > 0
+  ? (await pool.query(`SELECT ${COLUMNAS_RESERVA} FROM webcobro.reservas WHERE id = $1 AND cliente_id = $2`, [id, clienteId])).rows[0] ?? null
+  : null);
+const NO_ENCONTRADA = { status: 404, body: { error: 'Reservación no encontrada.' } };
+
+app.locals.reservasMovil = {
+  async listar(clienteId) {
+    await marcarInasistencias();
+    const filas = await pool.query(`SELECT ${COLUMNAS_RESERVA} FROM webcobro.reservas WHERE cliente_id = $1
+      ORDER BY fecha DESC, hora DESC, id DESC LIMIT 300`, [clienteId]);
+    return filas.rows.map(decorarReserva);
+  },
+  async obtener(clienteId, id) {
+    await marcarInasistencias();
+    return decorarReserva(await reservaDelCliente(clienteId, id));
+  },
+  // cliente = { id, nombre }; horario = { idHorario, nombreClase, horaInicio, fecha } (de administrativa)
+  crear: (cliente, horario) => ejecutar(crearReserva, { body: {
+    client: cliente.nombre, type: 'cliente', clienteId: cliente.id, origen: 'app',
+    class: horario.nombreClase, time: horario.horaInicio, fecha: horario.fecha, horarioId: horario.idHorario,
+  } }),
+  async cancelar(clienteId, id) {
+    if (!await reservaDelCliente(clienteId, id)) return NO_ENCONTRADA;
+    return ejecutar(actualizarReserva, { params: { id: String(id) }, body: { status: 'cancelado' } });
+  },
+  async reagendar(clienteId, id, horario) {
+    if (!await reservaDelCliente(clienteId, id)) return NO_ENCONTRADA;
+    return ejecutar(reagendarReserva, { params: { id: String(id) }, body: { horarioId: horario.idHorario, fecha: horario.fecha } });
+  },
+};
+
 app.get('/api/checador/acceso', accesoChecador, (_req, res) => res.json({ autorizado: true }));
 app.use('/api/asistencia', accesoChecador);
 const asistencia = montarAsistencia(app, pool, {

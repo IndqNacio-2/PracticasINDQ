@@ -44,8 +44,9 @@ async function ejecutar(fn) {
   const rutas = cargar('backend-administrativa/src/routes/clientes-movil.routes.ts', {
     express, bcryptjs: reqAdmin('bcryptjs'), jsonwebtoken: jwt, 'node:crypto': require('node:crypto'),
     '../lib/cliente-compartido': {}, '../lib/asynchandler': { asyncHandler },
-    '../middleware/auth': { requireAuth: (_q, _s, n) => n(), requireRole: () => (_q, _s, n) => n() },
+    '../lib/mailer': { correoConfigurado: () => true, enviarCorreo: async () => {} },
     './consulta-movil.routes': consultas,
+    './reservas-movil.routes': { crearReservasMovil: () => express.Router(), crearSaludMovil: () => express.Router() },
   });
   const app = express(); app.use(express.json()); app.use('/api/movil', rutas.crearRutasClientesMovil(pool, () => secret));
   const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });

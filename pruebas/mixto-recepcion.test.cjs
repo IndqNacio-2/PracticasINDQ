@@ -21,7 +21,7 @@ test('Recepción: rechaza sumas incorrectas, duplicados, importes inválidos y e
 });
 function servidor(disponible) {
   const root = path.resolve(__dirname, '..'), calls = [], routes = [];
-  const app = { use() {}, get() {}, patch() {}, delete() {}, post(route, fn) { routes.push({ route, fn }); } };
+  const app = { locals: {}, use() {}, get() {}, patch() {}, delete() {}, post(route, fn) { routes.push({ route, fn }); } };
   const reserva = { id: 1, cliente: 'Cliente', cliente_id: 7, tipo: 'cliente', estado: 'pendiente', estado_pago: 'pendiente', estado_cupo: 'confirmada', precio: '200.00' };
   const db = { release() {}, async query(sql, args) {
     calls.push({ sql, args });

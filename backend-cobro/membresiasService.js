@@ -203,13 +203,7 @@ function registrarRutas(app, pool, adminApi) {
   app.patch('/api/membresias/apartadas/:id/cancelar', personal, async (req, res) => {
     if (!/^\d+$/.test(req.params.id)) return res.status(400).json({ error: 'Apartado inválido.' });
     try {
-      const a = await transaccion(async db => {
-        const actual = await apartados.obtener(db, req.params.id, true);
-        if (!actual) throw fallo('Apartado no encontrado.', 404);
-        if (actual.estado !== 'apartada') throw fallo(actual.estado === 'cobrada' ? 'Este apartado ya se cobró: no se puede cancelar.' : 'Este apartado ya estaba cancelado.');
-        await db.query(`UPDATE webcobro.membresias_apartadas SET estado = 'cancelada', actualizado_en = NOW() WHERE id = $1`, [actual.id]);
-        return apartados.aApartado({ ...actual, estado: 'cancelada' });
-      });
+      const a = await transaccion(db => apartados.cancelarApartado(db, req.params.id));
       res.json(a);
     } catch (e) { responderError(res, e, 'No se pudo cancelar el apartado.'); }
   });

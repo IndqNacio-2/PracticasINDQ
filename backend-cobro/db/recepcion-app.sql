@@ -2,11 +2,10 @@
 -- (ver aplicarEsquema en serverWebCobro.js) y no modifica datos existentes.
 
 -- 1. Clientes: documentos del menor, origen del registro y bloqueo por inasistencia.
+--    La app y la web ven el mismo cliente; origen_registro solo indica dónde se dio de alta.
 ALTER TABLE webcobro.clientes ADD COLUMN IF NOT EXISTS documentos_menor JSONB;
 -- 'web' = alta en recepción; 'app' = autorregistro desde la app móvil.
 ALTER TABLE webcobro.clientes ADD COLUMN IF NOT EXISTS origen_registro TEXT NOT NULL DEFAULT 'web';
--- Un registro hecho en la app se termina en recepción (revisar datos y documentos).
-ALTER TABLE webcobro.clientes ADD COLUMN IF NOT EXISTS registro_pendiente BOOLEAN NOT NULL DEFAULT FALSE;
 -- { activo, desde, motivo, codigoReservacion, levantadoPor, fechaLevantado }
 ALTER TABLE webcobro.clientes ADD COLUMN IF NOT EXISTS bloqueo_app JSONB;
 DO $$
@@ -50,3 +49,11 @@ CREATE TABLE IF NOT EXISTS webcobro.membresias_apartadas (
     actualizado_en TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS membresias_apartadas_estado_idx ON webcobro.membresias_apartadas(estado, cliente_id);
+
+-- 4. Activación de la cuenta de la app (clientes dados de alta en recepción): código por correo,
+--    intentos fallidos y la verificación previa a guardar la contraseña. La tabla la crea
+--    backend-administrativa/scripts/clientes-movil.sql; si aún no existe, no se toca.
+ALTER TABLE IF EXISTS webcobro.clientes_acceso_movil ADD COLUMN IF NOT EXISTS activacion_intentos INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE IF EXISTS webcobro.clientes_acceso_movil ADD COLUMN IF NOT EXISTS activacion_solicitada TIMESTAMPTZ;
+ALTER TABLE IF EXISTS webcobro.clientes_acceso_movil ADD COLUMN IF NOT EXISTS verificacion_hash TEXT;
+ALTER TABLE IF EXISTS webcobro.clientes_acceso_movil ADD COLUMN IF NOT EXISTS verificacion_expira TIMESTAMPTZ;

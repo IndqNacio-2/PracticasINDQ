@@ -12,7 +12,12 @@ CREATE TABLE IF NOT EXISTS webcobro.clientes_acceso_movil (
     password_hash TEXT,
     token_version INTEGER NOT NULL DEFAULT 0,
     activacion_hash TEXT,
-    activacion_expira TIMESTAMPTZ
+    activacion_expira TIMESTAMPTZ,
+    -- Activación por código enviado al correo (ver POST /auth/activar-cuenta/*).
+    activacion_intentos INTEGER NOT NULL DEFAULT 0,
+    activacion_solicitada TIMESTAMPTZ,
+    verificacion_hash TEXT,
+    verificacion_expira TIMESTAMPTZ
 );
 
 -- Una baja invalida sesiones incluso si el cliente vuelve a activarse después.
@@ -23,7 +28,8 @@ BEGIN
     IF NEW.activo IS DISTINCT FROM OLD.activo OR NEW.correo IS DISTINCT FROM OLD.correo THEN
         UPDATE webcobro.clientes_acceso_movil
            SET token_version = token_version + 1,
-               activacion_hash = NULL, activacion_expira = NULL
+               activacion_hash = NULL, activacion_expira = NULL,
+               verificacion_hash = NULL, verificacion_expira = NULL
          WHERE cliente_id = NEW.id;
     END IF;
     RETURN NEW;

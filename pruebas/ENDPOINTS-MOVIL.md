@@ -48,3 +48,86 @@ node --test pruebas/pagos-mixtos.test.cjs pruebas/correcciones-integridad.test.c
 
 El nuevo archivo cubre autenticación, revocación por versión, aislamiento por
 identidad, catálogos activos, ocupación real simulada y validación de parámetros.
+## Registro y activación de cuenta — 26 de noviembre de 2026
+
+La web y la app usan el mismo cliente (`webcobro.clientes`). La columna
+`origen_registro` (`web` o `app`) solo indica dónde se dio de alta; la app la
+recibe como `origenRegistro` en el perfil. El gateway también expone estas
+rutas como `/movil/api/...`.
+
+**Registro desde la app.** `POST /auth/registro` hace todo el alta, incluida
+la contraseña (`password` y `confirmarPassword`).
+
+**Activar cuenta (cliente dado de alta en recepción).** En la web solo se
+captura el correo, sin contraseña. El cliente termina en la pantalla
+*Activar cuenta* de la app:
+
+| Paso | Método y ruta | Cuerpo | Respuesta |
+| --- | --- | --- | --- |
+| 1. Pedir código | POST `/auth/activar-cuenta/solicitar` | `{ correo }` | 200 con mensaje genérico (no revela si el correo existe). Envía al correo un código de 6 dígitos que vence en 15 minutos. Un envío por minuto como máximo. 503 si el servidor no tiene SMTP configurado. |
+| 2. Verificar código | POST `/auth/activar-cuenta/verificar` | `{ correo, codigo }` | 200 `{ tokenActivacion, expiraEnSegundos }`. 401 si el código es incorrecto o venció; tras 5 intentos fallidos el código se invalida y hay que pedir otro. |
+| 3. Crear contraseña | POST `/auth/activar-cuenta` | `{ correo, tokenActivacion, password, confirmarPassword }` | 200 `{ ok: true, requiereLogin: true, message }`. **No devuelve token**: la app debe regresar al login para que el cliente entre con su correo y su nueva contraseña. |
+
+Se eliminó `POST /clientes/:id/activacion` (código generado por recepción) y
+`/auth/activar-cuenta` ya no acepta `codigoAcceso` en un solo paso.
+Requiere las columnas nuevas de `webcobro.clientes_acceso_movil`, incluidas en
+`backend-administrativa/scripts/clientes-movil.sql`; si la tabla ya existía,
+`backend-cobro/db/recepcion-app.sql` las agrega al arrancar el backend.
+
+## Reservaciones, horarios y recuperación — 26 de noviembre de 2026
+
+Se agregaron los endpoints que tenía el backend móvil anterior
+(`movilClientes/backendMovil`, commit `ab9772f`), con las mismas URL y formas
+de respuesta. Ya no usan MongoDB: las reservaciones son las de
+`webcobro.reservas`, las mismas que ve recepción. Crear, cancelar y reagendar
+usan las funciones de Cobro (`app.locals.reservasMovil`), así que aplican las
+mismas reglas que recepción:
+- cupo y lista de espera;
+- límite de 3 reservaciones activas;
+- cobertura por membresía;
+- bloqueo por inasistencia;
+- cancelar hasta 24 h antes de que inicie la clase (la lista de espera se puede dejar en cualquier momento);
+- reagendar una vez a la misma clase.
+
+Si la membresía no cubre la clase, la reservación queda pendiente y se paga en
+recepción con su código. Las rutas de reservaciones necesitan el gateway; un
+backend administrativo suelto responde 503.
+
+Todas van con `Authorization: Bearer <token>` salvo las marcadas como públicas.
+El cliente siempre se toma del token, nunca del cuerpo.
+
+| Método y ruta | Cuerpo / query | Respuesta |
+| --- | --- | --- |
+| GET `/horarios/dias` | `?cantidad=14` (1–60) | `{ hoy, dias: [{ fecha, diaSemana, esHoy, clases }] }` |
+| GET `/horarios/:idHorario` | — | Hoja de confirmación: cupo (`capacidad`, `ocupados`, `disponibles`, `nivelCupo`), `estado` (`disponible`, `llena` o `finalizada`), `yaReservada`, `idReservacion`, `reservable`, `incluidaEnPaquete`, `precio`, `pago` y `politicas` |
+| GET `/reservaciones` | `?tipo=proximas\|historial\|todas` | `{ conteo, proximas, historial }` con elementos de reservación. Sin `tipo` sigue el listado paginado anterior. |
+| GET `/reservaciones/:id` | — | Reservación (detalle para "Ver QR") |
+| POST `/reservaciones` | `{ idHorario }` | 201: reservación + `mensaje` + `accesosRestantes`. Los errores de Cobro llegan tal cual (400, 403, 409). |
+| POST `/reservaciones/:id/cancelar` | — | Reservación cancelada + `mensaje` |
+| GET `/reservaciones/:id/opciones-reagendar` | — | `{ reservacion, opciones: [{ idHorario, clase, fecha, horaInicio, horaFin, entrenador, entrenadorIniciales, disponibles }] }`. Hasta 6 opciones de la misma clase en los próximos 30 días. |
+| POST `/reservaciones/:id/reagendar` | `{ idHorario }` | Reservación reagendada + `mensaje` |
+| POST `/membresias/:idApartado/cancelar` | — | Apartado cancelado. Solo cancela apartados del propio cliente que aún no se cobran. |
+| GET `/salud/enfermedades`, `/salud/lesiones` (públicas) | — | `[{ id, nombre }]` activos, para el formulario de registro |
+| POST `/auth/recuperar` (pública) | `{ correo }` | 200 `{ mensaje }` genérico. Envía un código de 6 dígitos que vence en 15 minutos, como máximo uno por minuto. Solo se envía a cuentas ya activadas. 503 sin SMTP. |
+| POST `/auth/restablecer` (pública) | `{ correo, codigo, password, confirmarPassword }` | 200 `{ ok, requiereLogin: true, mensaje }`, **sin token**. Cierra las sesiones abiertas. 400 si el código es incorrecto o venció; 429 tras 5 intentos fallidos. |
+
+Campos de cada reservación:
+
+| Campo | Contenido |
+| --- | --- |
+| `idReservacion`, `idHorario`, `codigo` | Identificadores. `codigo` es el texto del QR: `NU-` o `PQ-` seguido de 5 dígitos. |
+| `clase`, `entrenador`, `entrenadorIniciales` | Clase y entrenador |
+| `fechaClase`, `horaInicio`, `horaFin`, `fechaReservacion` | Fechas y horas |
+| `estado` | `proxima`, `asistio`, `no_asistio` o `cancelada` |
+| `confirmacion` | `pendiente`, `confirmada` o `cancelada` |
+| `estadoCupo` | `confirmada` o `espera` |
+| `reagendada` | Si ya se reagendó |
+| `pago` | `{ tipo: paquete \| recepcion, monto, estado: pagado \| pendiente }` |
+| `puedeCancelar`, `puedeReagendar`, `motivoNoCancelar`, `motivoNoReagendar`, `cancelableHasta` | Lo que se puede hacer con la reservación y, si no se puede, el motivo |
+| `penalizacion` | `true` cuando `estado` es `no_asistio` |
+
+No se trajo
+`/asistencia` (confirmar llegada por código); eso lo hacen recepción y el
+checador en la web.
+
+Pruebas: `node --test pruebas/reservas-movil.test.cjs pruebas/activacion-cuenta.test.cjs`.

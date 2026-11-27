@@ -31,9 +31,10 @@ export interface Cliente {
   enfermedades: string[];
   lesiones: string[];
   membresias: MembresiaComprada[];
-  // Origen del registro (web = recepción, movil = autorregistro en la app) y castigo por inasistencia.
+  // Mismo cliente en la web y en la app: origen indica dónde se dio de alta (web = recepción,
+  // movil = autorregistro). appActiva = ya tiene contraseña en la app (undefined si no se sabe).
   origenRegistro?: 'web' | 'movil';
-  registroPendiente?: boolean;
+  appActiva?: boolean;
   bloqueoApp?: { activo?: boolean; desde?: string; motivo?: string; codigoReservacion?: string } | null;
 }
 
@@ -44,7 +45,7 @@ interface ClienteCobro {
   documentosMenor?: Record<string, boolean> | null;
   membresiasCompradas?: { id: number | string; nombre: string; fechaInicio: string; fechaFin: string }[];
   codigo?: string | null;
-  origenRegistro?: 'web' | 'app'; registroPendiente?: boolean;
+  origenRegistro?: 'web' | 'app'; appActiva?: boolean;
   bloqueoApp?: { activo?: boolean; desde?: string; motivo?: string; codigoReservacion?: string } | null;
 }
 
@@ -74,7 +75,7 @@ export function aCliente(c: ClienteCobro): Cliente {
     lesiones: c.lesiones ?? [],
     membresias: (c.membresiasCompradas ?? []).map((m) => ({ ...m, id: String(m.id) })),
     origenRegistro: c.origenRegistro === 'app' ? 'movil' : 'web',
-    registroPendiente: c.registroPendiente === true,
+    appActiva: c.appActiva,
     bloqueoApp: c.bloqueoApp?.activo ? c.bloqueoApp : null,
   };
 }
@@ -83,8 +84,6 @@ export interface DatosCliente {
   nombre: string; apellidos: string; correo: string; telefono: string; fechaNacimiento: string; activo: boolean;
   enfermedades: string[]; lesiones: string[];
   menor: { nombreTutor: string; claveElectorTutor: string; validado: boolean; documentos: Record<string, boolean> } | null;
-  /** true cuando recepción termina un registro hecho desde la app. */
-  terminarRegistro?: boolean;
 }
 
 function cuerpoCliente(d: DatosCliente) {
@@ -100,7 +99,6 @@ function cuerpoCliente(d: DatosCliente) {
     claveElectorTutor: d.menor?.claveElectorTutor ?? '',
     estadoDocumentacion: d.menor?.validado ? 'validada' : 'pendiente',
     ...(d.menor ? { documentosMenor: d.menor.documentos } : {}),
-    ...(d.terminarRegistro ? { registroPendiente: false } : {}),
   };
 }
 

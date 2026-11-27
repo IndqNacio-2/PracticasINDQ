@@ -68,4 +68,16 @@ async function crearApartado(db, { clienteId, membresiaId, opcionId, solicitudId
   return { apartado: aApartado(await obtener(db, r.rows[0].id)), repetido: false };
 }
 
-module.exports = { COLUMNAS, aApartado, obtener, crearApartado, normalizarCodigoApartado, UUID };
+/*
+ * Cancela un apartado que aún no se cobra. Con clienteId (app móvil) solo encuentra los suyos.
+ * Usa la transacción del llamador.
+ */
+async function cancelarApartado(db, id, clienteId = null) {
+  const actual = /^\d+$/.test(String(id)) ? await obtener(db, id, true) : null;
+  if (!actual || (clienteId !== null && actual.cliente_id !== clienteId)) throw fallo('Apartado no encontrado.', 404);
+  if (actual.estado !== 'apartada') throw fallo(actual.estado === 'cobrada' ? 'Este apartado ya se cobró: no se puede cancelar.' : 'Este apartado ya estaba cancelado.');
+  await db.query(`UPDATE webcobro.membresias_apartadas SET estado = 'cancelada', actualizado_en = NOW() WHERE id = $1`, [actual.id]);
+  return aApartado({ ...actual, estado: 'cancelada' });
+}
+
+module.exports = { COLUMNAS, aApartado, obtener, crearApartado, cancelarApartado, normalizarCodigoApartado, UUID };

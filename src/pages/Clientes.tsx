@@ -83,9 +83,9 @@ function SaludPicker({ titulo, catalogo, elegidas, adicionales, onChange, ph }: 
 interface Form {
   nombre: string; apellidos: string; nacimiento: string; correo: string; telefono: string; activo: boolean;
   tutor: string; ine: string; docs: Record<string, boolean>; validado: boolean;
-  enf: string[]; enfAd: string[]; les: string[]; lesAd: string[]; terminado: boolean;
+  enf: string[]; enfAd: string[]; les: string[]; lesAd: string[];
 }
-const VACIO: Form = { nombre: '', apellidos: '', nacimiento: '', correo: '', telefono: '', activo: true, tutor: '', ine: '', docs: {}, validado: false, enf: [], enfAd: [], les: [], lesAd: [], terminado: true };
+const VACIO: Form = { nombre: '', apellidos: '', nacimiento: '', correo: '', telefono: '', activo: true, tutor: '', ine: '', docs: {}, validado: false, enf: [], enfAd: [], les: [], lesAd: [] };
 
 export default function Clientes() {
   const { toast, confirmar } = useFeedback();
@@ -97,7 +97,7 @@ export default function Clientes() {
   });
   const clientes = data?.clientes ?? [];
   const [q, setQ] = useState('');
-  const [tab, setTab] = useState<'all' | 'act' | 'none' | 'bday' | 'app' | 'bloq'>('all');
+  const [tab, setTab] = useState<'all' | 'act' | 'none' | 'bday' | 'bloq'>('all');
   const [inactivos, setInactivos] = useState(true);
   const [abierto, setAbierto] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
@@ -114,7 +114,7 @@ export default function Clientes() {
   const activos = clientes.filter((c) => c.estatus === 'activo');
   const filtrar = (c: Cliente) =>
     tab === 'all' || (tab === 'act' && tieneMem(c)) || (tab === 'none' && !tieneMem(c)) || (tab === 'bday' && cumple(c.fechaNacimiento)?.mes)
-    || (tab === 'app' && c.registroPendiente) || (tab === 'bloq' && c.bloqueoApp?.activo);
+    || (tab === 'bloq' && c.bloqueoApp?.activo);
 
   const lista = useMemo(() => clientes
     .filter((c) => (inactivos || c.estatus === 'activo') && filtrar(c) && coincideNombre(`${c.nombre} ${c.apellidos}`, q))
@@ -135,7 +135,7 @@ export default function Clientes() {
       activo: c.estatus === 'activo', tutor: c.tutor?.nombreCompleto ?? '', ine: c.tutor?.claveElector ?? '',
       docs: { ...(c.documentosMenor ?? {}) }, validado: !!c.menorValidado,
       enf: separar(c.enfermedades, data?.enf ?? []).cat, enfAd: separar(c.enfermedades, data?.enf ?? []).ad,
-      les: separar(c.lesiones, data?.les ?? []).cat, lesAd: separar(c.lesiones, data?.les ?? []).ad, terminado: !c.registroPendiente,
+      les: separar(c.lesiones, data?.les ?? []).cat, lesAd: separar(c.lesiones, data?.les ?? []).ad,
     } : VACIO);
     setErrs({}); setAbierto(true);
   };
@@ -163,18 +163,17 @@ export default function Clientes() {
       nombre: f.nombre.trim(), apellidos: f.apellidos.trim(), correo: f.correo.trim().toLowerCase(), telefono: tel, fechaNacimiento: f.nacimiento,
       activo: f.activo, enfermedades: [...f.enf, ...f.enfAd], lesiones: [...f.les, ...f.lesAd],
       menor: menor ? { nombreTutor: f.tutor.trim().replace(/\s+/g, ' '), claveElectorTutor: f.ine, validado: f.validado, documentos: Object.fromEntries(DOCS.map(([k]) => [k, !!f.docs[k]])) } : null,
-      terminarRegistro: !!original.current?.registroPendiente && f.terminado,
     };
     setGuardando(true);
     try {
       if (editId) {
-        const c = await apiClientes.actualizar(editId, datos);
+        const c = { ...await apiClientes.actualizar(editId, datos), appActiva: original.current?.appActiva };
         setData((d) => d && { ...d, clientes: d.clientes.map((x) => (x.idUsuario === editId ? c : x)) });
         toast('Cambios guardados', `Actualizamos los datos de ${c.nombre} ${c.apellidos}.`);
       } else {
-        const c = await apiClientes.crear(datos);
+        const c = { ...await apiClientes.crear(datos), appActiva: false };
         setData((d) => d && { ...d, clientes: [c, ...d.clientes] });
-        toast('Cliente registrado', `${c.nombre} ${c.apellidos} ya puede reservar clases. Código: ${c.codigoAcceso}.`);
+        toast('Cliente registrado', `${c.nombre} ${c.apellidos} ya puede reservar clases. Para usar la app, que active su cuenta con ${c.correo}.`);
       }
       setAbierto(false);
     } catch (err) {
@@ -191,7 +190,7 @@ export default function Clientes() {
       : { t: `¿Dar de baja a ${n}?`, p: 'Ya no podrá reservar clases. Su historial y sus pagos se conservan, y puedes reactivarlo cuando quieras.', y: 'Sí, dar de baja', n: 'No, mantener activo' });
     if (!ok) return;
     try {
-      const r = await apiClientes.activo(c.idUsuario, activar);
+      const r = { ...await apiClientes.activo(c.idUsuario, activar), appActiva: c.appActiva };
       setData((d) => d && { ...d, clientes: d.clientes.map((x) => (x.idUsuario === c.idUsuario ? r : x)) });
       toast(activar ? 'Cliente reactivado' : 'Cliente dado de baja', activar ? `${n} ya puede reservar clases.` : `${n} ya no puede reservar clases.`);
     } catch (err) { toast('No se pudo actualizar', mensajeError(err), 'error'); }
@@ -205,7 +204,7 @@ export default function Clientes() {
     });
     if (!ok) return;
     try {
-      const r = await apiClientes.desbloquear(c.idUsuario);
+      const r = { ...await apiClientes.desbloquear(c.idUsuario), appActiva: c.appActiva };
       setData((d) => d && { ...d, clientes: d.clientes.map((x) => (x.idUsuario === c.idUsuario ? r : x)) });
       toast('Cliente validado', `${n} ya puede reservar desde la app.`);
     } catch (err) { toast('No se pudo validar', mensajeError(err), 'error'); }
@@ -231,7 +230,6 @@ export default function Clientes() {
           ['act', 'Con membresía', clientes.filter(tieneMem).length],
           ['none', 'Sin membresía', clientes.filter((c) => !tieneMem(c)).length],
           ['bday', 'Cumpleaños del mes', clientes.filter((c) => cumple(c.fechaNacimiento)?.mes).length],
-          ['app', 'Registros de la app', clientes.filter((c) => c.registroPendiente).length],
           ['bloq', 'Bloqueados en app', clientes.filter((c) => c.bloqueoApp?.activo).length],
         ]} />
         <Switch checked={inactivos} onChange={setInactivos} label="Mostrar inactivos" />
@@ -264,7 +262,7 @@ export default function Clientes() {
                   : <span className="nomem">Sin membresía</span>}</td>
                 <td><PillEstatus activo={on} />
                   {c.bloqueoApp?.activo && <span className="pill st-noas nu-blk" title={c.bloqueoApp.motivo}><Icon n="candado" />Bloqueado en app</span>}
-                  {c.registroPendiente && <span className="pill st-pend nu-blk">Por terminar</span>}</td>
+                  {c.appActiva === false && on && <span className="pill st-pend nu-blk" title="Debe activar su cuenta en la app con su correo"><Icon n="app" />App sin activar</span>}</td>
                 <td><div className="acts">
                   <IB icon="editar" tip="Editar" label={`Editar a ${n}`} onClick={() => abrir(c)} />
                   {c.bloqueoApp?.activo && puedeDesbloquear && <IB icon="on" kind="on" tip="Validar y permitir reservar" label={`Levantar bloqueo de ${n}`} onClick={() => desbloquear(c)} />}
@@ -281,10 +279,9 @@ export default function Clientes() {
         title={editId ? 'Editar cliente' : 'Nuevo cliente'}
         sub={editId && orig ? <>{orig.nombre} {orig.apellidos} · <span className="mono">{orig.codigoAcceso}</span> · {orig.origenRegistro === 'movil' ? 'registrado desde la app móvil' : 'registrado en la web'}</> : 'Registra a una persona que entrena en el club.'}
         footer={<DrawerFooter label={editId ? 'Guardar cambios' : 'Registrar cliente'} onSave={guardar} onCancel={() => setAbierto(false)} saving={guardando} />}>
-        {orig?.registroPendiente && (
-          <div className="stbox warnb" style={{ marginBottom: 18 }}><span className="sti"><Icon n="app" /></span>
-            <span><b style={{ color: 'var(--ink)' }}>Registro hecho desde la app.</b> Revisa sus datos y, si es menor, sus documentos.
-              <label className="chk" style={{ margin: '6px -8px 0' }}><input type="checkbox" checked={f.terminado} onChange={(e) => set('terminado', e.target.checked)} /><span className="box2" />Registro terminado en recepción</label></span></div>
+        {!editId && (
+          <div className="stbox" style={{ marginBottom: 18 }}><span className="sti"><Icon n="app" /></span>
+            <span>No se pide contraseña aquí. El cliente termina su registro en la app, en <b style={{ color: 'var(--ink)' }}>Activar cuenta</b>, con el correo que captures: le llegará un código para crear su contraseña.</span></div>
         )}
         {orig?.bloqueoApp?.activo && (
           <div className="stbox off" style={{ marginBottom: 18 }}><span className="sti"><Icon n="candado" /></span>

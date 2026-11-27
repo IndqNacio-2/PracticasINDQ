@@ -57,8 +57,8 @@ export function perfilCompartido(c: Record<string, any>) {
         estatus: c.activo ? 'activo' : 'inactivo',
         enfermedades: c.enfermedades ?? [], lesiones: c.lesiones ?? [],
         perfilSalud: { enfermedades: c.enfermedades ?? [], lesiones: c.lesiones ?? [] },
-        // Registro hecho en la app que recepción todavía no termina, y castigo por inasistencia.
-        registroPendiente: c.registro_pendiente === true,
+        // 'web' = alta en recepción; 'app' = autorregistro. Castigo por inasistencia.
+        origenRegistro: c.origen_registro === 'app' ? 'app' : 'web',
         bloqueoApp: c.bloqueo_app?.activo ? { activo: true, desde: c.bloqueo_app.desde ?? null, motivo: c.bloqueo_app.motivo ?? '' } : null,
     };
 }

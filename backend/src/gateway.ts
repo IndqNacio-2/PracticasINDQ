@@ -50,6 +50,10 @@ cobroApp.locals.asistenciaUsuarios = async (codigo: string) => {
   return u ? { id: String(u._id), nombre: `${u.nombre} ${u.apellidos}`.trim(), rol: u.rol } : null;
 };
 
+// Reservaciones de la app móvil: las rutas /movil/api (administrativa) usan las mismas
+// funciones de reserva que recepción (cobro), dentro de este proceso.
+adminApp.locals.reservasCobro = cobroApp.locals.reservasMovil;
+
 const app = express();
 const port = 3000;
 
