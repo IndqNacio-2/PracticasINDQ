@@ -1,111 +1,307 @@
-import { useState } from 'react';
-import { admin, mensajeError, pos } from '../lib/api';
-import { deDMY, fechaCorta, iniciales, money } from '../lib/format';
-import type { Usuario } from '../lib/session';
+import { useMemo, useState } from 'react';
+import { mensajeError } from '../lib/api';
+import { AREA_CAJA, cortes, type AreaCaja, type Denominacion, type ReciboCorte, type ReporteCorte } from '../lib/datos';
+import { claveDia, fechaCorta, horaDe, hoy, hoyDMY, iniciales, money, sumarDias } from '../lib/format';
 import { useSesion } from '../shell/AppShell';
 import { Icon } from '../ui/Icon';
-import { Cargando, EmptyRow, ErrorBox, Field, Kpis, SecHead, useCarga, useFeedback } from '../ui/kit';
-import type { Venta } from './Venta';
+import { Cargando, EmptyRow, ErrorBox, IB, Kpis, Periodo, SecHead, Tabs, useCarga, useFeedback } from '../ui/kit';
 
-interface CorteReg { id: number; folio: string; date: string; time: string; salesCount: number; totalSales: number; cashSales: number; cardSales: number; transferSales: number; initialFund: number; expectedCash: number; countedCash: number; difference: number; registeredBy: string }
+/*
+ * Corte de caja A CIEGAS.
+ *  - Recepción y punto de venta: cada uno cuenta SU caja (compartida por el personal del área).
+ *    Solo captura lo que tiene: piezas por denominación y vouchers de tarjeta. Nunca ve ventas,
+ *    lo esperado ni la diferencia.
+ *  - Administrador: ve el reporte de cada corte (lo registrado en el sistema contra lo capturado)
+ *    y también puede hacer un corte de cualquier caja.
+ */
+
 const r2 = (n: number) => Math.round(n * 100) / 100;
-const FONDO_KEY = 'nu_fondo_caja';
+const etiquetaDen = (d: Denominacion) => money(d.valor);
+interface Voucher { monto: string; operacion: string }
+const vacio = (): Voucher => ({ monto: '', operacion: '' });
 
-export default function Corte() {
-  const yo = useSesion();
+const tonoDif = (n: number) => (n === 0 ? 'ok' : n < 0 ? 'bad' : 'warn');
+const resultado = (n: number) => (n === 0 ? 'Cuadró' : n < 0 ? `Faltante de ${money(-n)}` : `Sobrante de ${money(n)}`);
+const fechaHora = (iso: string) => { const d = new Date(iso); return `${hoyDMY(d)} ${horaDe(iso)}`; };
+
+/* ---------------------------- Captura a ciegas ---------------------------- */
+
+function CapturaCorte({ area, denominaciones, onEnviado }: { area: AreaCaja; denominaciones: Denominacion[]; onEnviado: (r: ReciboCorte) => void }) {
   const { toast, confirmar } = useFeedback();
-  const { data, error, loading, recargar } = useCarga(async () => {
-    const [ventas, cortes, usuarios] = await Promise.all([pos.get<Venta[]>('/api/sales'), pos.get<CorteReg[]>('/api/cash-closings'), admin.get<Usuario[]>('/usuarios').catch(() => [] as Usuario[])]);
-    return { ventas, cortes, usuarios };
-  });
-  const [fondo, setFondo] = useState(() => localStorage.getItem(FONDO_KEY) ?? '');
-  const [contado, setContado] = useState('');
-  const [guardando, setGuardando] = useState(false);
-  const pend = (data?.ventas ?? []).filter((v) => !v.cashClosingId);
-  const suma = (m?: string) => r2(pend.filter((v) => !m || v.paymentMethod === m).reduce((a, v) => a + v.total, 0));
-  const efectivo = suma('efectivo'), tarjeta = suma('tarjeta'), transf = suma('transferencia'), total = suma();
-  const fondoN = Number(fondo || 0), esperado = r2(fondoN + efectivo), contadoN = Number(contado || 0), dif = r2(contadoN - esperado);
-  const nombre = (id: string) => { const u = data?.usuarios.find((x) => x.idUsuario === id); return u ? `${u.nombre} ${u.apellidos}` : ''; };
+  const [piezas, setPiezas] = useState<Record<string, string>>({});
+  const [vouchers, setVouchers] = useState<Voucher[]>([]);
+  const [nota, setNota] = useState('');
+  const [enviando, setEnviando] = useState(false);
 
-  const cerrar = async () => {
-    if (!pend.length && !fondoN) { toast('Nada que cortar', 'No hay ventas pendientes ni fondo inicial.', 'error'); return; }
-    if (contado === '') { toast('Falta el conteo', 'Escribe el efectivo que contaste en caja.', 'error'); return; }
+  const efectivo = r2(denominaciones.reduce((a, d) => a + d.valor * Number(piezas[d.clave] || 0), 0));
+  const llenos = vouchers.filter((v) => v.monto !== '' || v.operacion !== '');
+  const totalVouchers = r2(llenos.reduce((a, v) => a + Number(v.monto || 0), 0));
+
+  const enviar = async () => {
+    const errores = llenos.map((v, i) => (!/^\d+(\.\d{1,2})?$/.test(v.monto) || Number(v.monto) <= 0 ? `Voucher ${i + 1}: escribe el monto.`
+      : !/^[0-9A-Za-z-]{2,40}$/.test(v.operacion.trim()) ? `Voucher ${i + 1}: escribe el número de transacción.` : '')).filter(Boolean);
+    if (errores.length) { toast('Revisa los vouchers', errores[0], 'error'); return; }
     const ok = await confirmar({
-      t: '¿Cerrar el turno?', tono: dif === 0 ? 'ok' : 'warn', icon: 'corte', y: 'Sí, hacer corte', n: 'Revisar',
-      p: <>Se incluyen {pend.length} ventas por {money(total)}. {dif === 0 ? 'La caja cuadra.' : dif > 0 ? <>Hay un <b>sobrante de {money(dif)}</b>.</> : <>Hay un <b>faltante de {money(-dif)}</b>.</>}</>,
+      t: '¿Enviar el corte de caja?', icon: 'corte', tono: 'warn', y: 'Sí, enviar corte', n: 'Revisar',
+      p: <>Declaras <b>{money(efectivo)}</b> en efectivo y <b>{money(totalVouchers)}</b> en {llenos.length === 1 ? '1 voucher' : `${llenos.length} vouchers`}. Una vez enviado no se puede modificar.</>,
     });
     if (!ok) return;
-    setGuardando(true);
+    setEnviando(true);
     try {
-      const r = await pos.post<{ cashClosing: CorteReg }>('/api/cash-closings', {
-        salesCount: pend.length, totalSales: total, cashSales: efectivo, cardSales: tarjeta, transferSales: transf,
-        initialFund: fondoN, expectedCash: esperado, countedCash: contadoN, difference: dif, registeredBy: yo.idUsuario, saleIds: pend.map((v) => v.id),
+      const r = await cortes.enviar({
+        area, nota: nota.trim(),
+        denominaciones: Object.fromEntries(denominaciones.map((d) => [d.clave, Number(piezas[d.clave] || 0)])),
+        vouchers: llenos.map((v) => ({ monto: v.monto, operacion: v.operacion.trim() })),
       });
-      localStorage.removeItem(FONDO_KEY); setFondo(''); setContado('');
-      toast('Corte registrado', `${r.cashClosing.folio} · ${money(r.cashClosing.totalSales)} en ventas.`);
-      void recargar(true);
-    } catch (e) { toast('No se pudo hacer el corte', mensajeError(e), 'error'); }
-    finally { setGuardando(false); }
+      setPiezas({}); setVouchers([]); setNota('');
+      onEnviado(r);
+    } catch (e) { toast('No se pudo enviar el corte', mensajeError(e), 'error'); }
+    finally { setEnviando(false); }
   };
 
-  const cortes = data?.cortes ?? [];
+  return (
+    <div className="nu-desk">
+      <section className="dc">
+        <div className="dsech"><h3 className="dih"><span className="si"><Icon n="dinero" /></span>Dinero reportado</h3><span className="dcount">Caja de {AREA_CAJA[area]}</span></div>
+        <div className="nu-ciego"><Icon n="candado" /><span>Cuenta todo el efectivo de la caja y escribe cuántas piezas tienes de cada denominación (billetes y monedas). Deja en blanco las que no tengas.</span></div>
+        <table className="nu-den1">
+          <thead><tr><th>Denominación</th><th>Cantidad</th><th className="r">Importe</th></tr></thead>
+          <tbody>{denominaciones.map((d) => (
+            <tr key={d.clave}>
+              <td><b>{etiquetaDen(d)}</b></td>
+              <td><input inputMode="numeric" placeholder="0" aria-label={`Cantidad de ${etiquetaDen(d)}`} value={piezas[d.clave] ?? ''}
+                onChange={(e) => setPiezas({ ...piezas, [d.clave]: e.target.value.replace(/\D/g, '').slice(0, 6) })} /></td>
+              <td className="r" style={{ color: 'var(--ink2)' }}>{money(d.valor * Number(piezas[d.clave] || 0))}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+        <div className="nu-tot" style={{ marginTop: 14 }}><div className="big"><span>Total de efectivo</span><b>{money(efectivo)}</b></div></div>
+      </section>
+      <section className="dc">
+        <div className="dsech"><h3 className="dih"><span className="si"><Icon n="tarjeta" /></span>Vouchers</h3><span className="dcount">{llenos.length}</span></div>
+        <p className="shint" style={{ margin: '0 0 12px' }}>Registra cada voucher de tarjeta con su importe y número de transacción: sirven para cotejar los recibos.</p>
+        {vouchers.length ? vouchers.map((v, i) => (
+          <div className="nu-vou" key={i}>
+            <small>{i + 1}</small>
+            <div className="money"><span>$</span><input inputMode="decimal" placeholder="Importe" aria-label={`Importe del voucher ${i + 1}`} value={v.monto}
+              onChange={(e) => setVouchers(vouchers.map((x, k) => (k === i ? { ...x, monto: e.target.value.replace(/[^\d.]/g, '') } : x)))} /></div>
+            <input placeholder="# Transacción" aria-label={`Número de transacción del voucher ${i + 1}`} value={v.operacion} maxLength={40}
+              onChange={(e) => setVouchers(vouchers.map((x, k) => (k === i ? { ...x, operacion: e.target.value.replace(/[^0-9A-Za-z-]/g, '') } : x)))} />
+            <IB icon="basura" kind="off" tip="Quitar voucher" label={`Quitar voucher ${i + 1}`} onClick={() => setVouchers(vouchers.filter((_, k) => k !== i))} />
+          </div>
+        )) : <div className="dempty" style={{ marginBottom: 10 }}>Sin vouchers. Agrega uno por cada recibo de tarjeta.</div>}
+        <button type="button" className="btn glass" style={{ marginTop: 4 }} onClick={() => setVouchers([...vouchers, vacio()])}><Icon n="mas" />Agregar voucher</button>
+        <div className="fld" style={{ marginTop: 16 }}><label>Nota <span className="opt">(opcional)</span></label>
+          <textarea rows={2} maxLength={300} placeholder="Algo que la administración deba saber de este corte" value={nota} onChange={(e) => setNota(e.target.value)} /></div>
+        <div className="nu-tot">
+          <div><span>Total de efectivo</span><b>{money(efectivo)}</b></div>
+          <div><span>Total de vouchers</span><b>{money(totalVouchers)}</b></div>
+        </div>
+        <button className="btn acc wide" style={{ marginTop: 16 }} disabled={enviando} onClick={enviar}>
+          {enviando ? <span className="nu-spin" /> : <Icon n="enviar" w={2.2} />}Enviar corte de caja</button>
+      </section>
+    </div>
+  );
+}
+
+/* --------------------------- Reporte de un corte --------------------------- */
+
+function ReporteDetalle({ id, denominaciones, onVolver }: { id: string; denominaciones: Denominacion[]; onVolver: () => void }) {
+  const { data: c, loading, error } = useCarga(() => cortes.detalle(id), [id]);
+  const fila = (t: string, v: number | string, cls = '') => <div className={`row ${cls}`}><span>{t}</span><span>{typeof v === 'number' ? money(v) : v}</span></div>;
+
+  return (
+    <>
+      <div className="tabrow" style={{ marginBottom: 18 }}>
+        <button className="btn glass" onClick={onVolver}><Icon n="chevL" />Reportes</button>
+        <h2 style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 20, fontWeight: 600, margin: '0 0 0 8px' }}>
+          <Icon n="reportes" />Reporte corte de caja{c && <span className="rcode" style={{ fontSize: 13 }}>{c.folio}</span>}</h2>
+        {c && <span className="dcount" style={{ marginLeft: 'auto' }}>{c.areaNombre}</span>}
+      </div>
+      {loading ? <div className="dempty"><span className="nu-spin" />Cargando…</div> : error ? <ErrorBox mensaje={error} /> : c && (() => {
+        const v = c.sistema.ventas, g = c.sistema.gastos, i = c.sistema.ingresos;
+        const enCaja = r2(v.efectivo + v.tarjeta);
+        const otrosIngresos = r2(i.efectivo + i.tarjeta);
+        const totalSistema = r2(c.esperado.efectivo + c.esperado.vouchers);
+        const totalReporte = r2(c.declarado.efectivo + c.declarado.vouchers);
+        const dif = c.diferencia.total;
+        return (
+          <>
+            <div className="nu-rc">
+              <div>
+                <h4>Dinero reportado</h4>
+                <table className="nu-rc-tab"><thead><tr><th>Denominación</th><th style={{ textAlign: 'center' }}>Cantidad</th></tr></thead><tbody>
+                  {denominaciones.map((d) => <tr key={d.clave}><td><b>{etiquetaDen(d)}</b></td><td className="c">{Number(c.declarado.denominaciones[d.clave] || 0)}</td></tr>)}
+                </tbody></table>
+              </div>
+              <div>
+                <h4>Vouchers</h4>
+                <div className="nu-rc-scroll"><table className="nu-rc-tab"><thead><tr><th>Importe</th><th># Transacción</th></tr></thead><tbody>
+                  {c.declarado.listaVouchers.length ? c.declarado.listaVouchers.map((x) => <tr key={x.operacion}><td><b>{money(x.monto)}</b></td><td className="mono">{x.operacion}</td></tr>)
+                    : <tr><td colSpan={2} style={{ textAlign: 'center', color: 'var(--ink3)' }}>No se reportaron vouchers.</td></tr>}
+                </tbody></table></div>
+              </div>
+              <div className="nu-rc-sum">
+                {fila('Fecha', fechaHora(c.fecha))}
+                {fila('Responsable', c.registradoNombre || 'Sin nombre')}
+                {c.desde && fila('Periodo', `desde ${fechaHora(c.desde)}`, 'mut')}
+                <div className="sep" />
+                <div className="hd">Registrado en el sistema</div>
+                {fila(`Ventas (${v.cantidad})`, '')}
+                {fila('Efectivo', v.efectivo, 'in1')}
+                {fila('Tarjeta', v.tarjeta, 'in1')}
+                {v.transferencia > 0 && fila('Transferencia (no entra en caja)', v.transferencia, 'in1 mut')}
+                <div className="sep" />
+                {fila('Total de ventas', enCaja)}
+                {fila('Otros ingresos', otrosIngresos)}
+                {fila('Gastos', g.efectivo ? -g.efectivo : 0)}
+                <div className="nu-rc-bar"><span>Total en el sistema</span><span>{money(totalSistema)}</span></div>
+                <div className="hd">Registrado por usuario</div>
+                {(c.sistema.porUsuario ?? []).length ? c.sistema.porUsuario!.map((u) => fila(`${u.nombre} (${u.cantidad})`, u.total)) : fila('Sin cobros en este corte', '', 'mut')}
+                <div className="sep" />
+                <div className="hd">Capturado en el corte de caja</div>
+                {fila('Total de efectivo reportado', c.declarado.efectivo)}
+                {fila('Total vouchers reportado', c.declarado.vouchers)}
+                <div className="nu-rc-bar"><span>Total en el reporte de caja</span><span>{money(totalReporte)}</span></div>
+                <div className={`nu-rc-res ${tonoDif(dif)}`}>
+                  <span>{dif === 0 ? 'La caja cuadra' : dif < 0 ? 'Te faltan' : 'Te sobran'}
+                    <small>Efectivo {c.diferencia.efectivo === 0 ? 'cuadra' : `${c.diferencia.efectivo > 0 ? '+' : '−'}${money(Math.abs(c.diferencia.efectivo))}`} · Vouchers {c.diferencia.vouchers === 0 ? 'cuadran' : `${c.diferencia.vouchers > 0 ? '+' : '−'}${money(Math.abs(c.diferencia.vouchers))}`}</small></span>
+                  <span>{dif === 0 ? money(0) : `${dif > 0 ? '+' : '-'}${money(Math.abs(dif))}`}</span>
+                </div>
+              </div>
+            </div>
+            {!!c.movimientos?.length && <>
+              <SecHead title="Gastos y otros ingresos incluidos" />
+              <table className="htab"><thead><tr><th>Fecha</th><th>Concepto</th><th>Método</th><th>Registró</th><th className="r">Monto</th></tr></thead><tbody>
+                {c.movimientos.map((m) => <tr className="r" key={m.idMovimiento}><td className="dt"><b>{fechaCorta(m.fecha)}</b><small>{horaDe(m.fecha)}</small></td>
+                  <td>{m.tipo === 'gasto' ? 'Gasto' : 'Ingreso'}: {m.concepto}</td><td style={{ textTransform: 'capitalize' }}>{m.metodoPago}</td><td>{m.registradoNombre}</td>
+                  <td className="num" style={{ color: m.tipo === 'gasto' ? 'var(--bad)' : 'var(--ok)', fontWeight: 700 }}>{m.tipo === 'gasto' ? '−' : '+'}{money(m.monto)}</td></tr>)}
+              </tbody></table>
+            </>}
+            {c.nota && <div className="stbox" style={{ marginTop: 18 }}><span className="sti"><Icon n="info" /></span><span><b style={{ color: 'var(--ink)' }}>Nota de quien hizo el corte:</b> {c.nota}</span></div>}
+            <p className="shint" style={{ marginTop: 14 }}>{c.correoEnviado ? 'Se envió el aviso por correo a los administradores.' : 'No se envió aviso por correo (revisa la configuración SMTP).'}</p>
+          </>
+        );
+      })()}
+    </>
+  );
+}
+
+/* ------------------------------ Reportes (admin) ------------------------------ */
+
+function Reportes({ onVer }: { onVer: (id: string) => void }) {
+  const [area, setArea] = useState<'' | AreaCaja>('');
+  const [per, setPer] = useState<'7' | '30' | 'mes' | 'todo'>('30');
+  const rango = useMemo(() => {
+    const t = hoy();
+    if (per === 'todo') return {};
+    if (per === 'mes') return { desde: claveDia(new Date(t.getFullYear(), t.getMonth(), 1)), hasta: claveDia(t) };
+    return { desde: claveDia(sumarDias(t, -(Number(per) - 1))), hasta: claveDia(t) };
+  }, [per]);
+  const { data, loading, error, recargar } = useCarga(async () => {
+    const [lista, enCurso] = await Promise.all([cortes.reportes({ area, ...rango }), cortes.enCurso().catch(() => [])]);
+    return { lista, enCurso };
+  }, [area, rango]);
+  const lista = data?.lista ?? [];
+  const conDif = lista.filter((c) => c.diferencia.total !== 0);
+  const faltantes = r2(lista.reduce((a, c) => a + Math.min(0, c.diferencia.total), 0));
+  const sobrantes = r2(lista.reduce((a, c) => a + Math.max(0, c.diferencia.total), 0));
+
   return (
     <>
       <Kpis items={[
-        { label: 'Ventas pendientes de corte', value: pend.length, tono: 'blue', icon: 'venta' },
-        { label: 'Total vendido en el turno', value: money(total), tono: 'accent', icon: 'dinero' },
-        { label: 'Efectivo', value: money(efectivo), tono: 'ok', icon: 'dinero' },
-        { label: 'Tarjeta', value: money(tarjeta), tono: 'purple', icon: 'tarjeta' },
-        { label: 'Transferencia', value: money(transf), tono: 'gray', icon: 'transferencia' },
+        { label: 'Cortes en el periodo', value: lista.length, tono: 'blue', icon: 'corte' },
+        { label: 'Cuadraron', value: lista.length - conDif.length, tono: 'ok', icon: 'check' },
+        { label: 'Con diferencia', value: conDif.length, tono: 'warn', icon: 'alerta' },
+        { label: 'Faltantes', value: money(-faltantes), tono: 'bad', icon: 'flechaAbajo' },
+        { label: 'Sobrantes', value: money(sobrantes), tono: 'purple', icon: 'flechaArriba' },
       ]} />
+      {!!data?.enCurso.length && <>
+        <SecHead title="Acumulado desde el último corte" />
+        <div className="nu-encurso">{data.enCurso.map((e) => (
+          <section className="dc" key={e.area}>
+            <div className="dsech"><h3 className="dih"><span className="si"><Icon n={e.area === 'recepcion' ? 'recepcion' : 'venta'} /></span>{e.areaNombre}</h3><span className="dcount">desde {fechaHora(e.desde)}</span></div>
+            <div className="nu-tot">
+              <div><span>Ventas en efectivo</span><b>{money(e.ventas.efectivo)}</b></div>
+              <div><span>Ventas con tarjeta</span><b>{money(e.ventas.tarjeta)}</b></div>
+              <div><span>Otros ingresos / Gastos</span><b>+{money(e.ingresos.efectivo + e.ingresos.tarjeta)} / −{money(e.gastos.efectivo)}</b></div>
+              <div className="big"><span>Total en el sistema</span><b>{money(r2(e.ventas.efectivo + e.ventas.tarjeta + e.ingresos.efectivo + e.ingresos.tarjeta - e.gastos.efectivo))}</b></div>
+            </div>
+          </section>
+        ))}</div>
+      </>}
+      <SecHead title="Reportes de cortes">
+        <Periodo style={{ marginLeft: 'auto', borderLeft: 'none' }} etiqueta="Caja" value={area} onChange={setArea} opciones={[['', 'Todas'], ['recepcion', 'Recepción'], ['punto_venta', 'Punto de venta']]} />
+        <Periodo value={per} onChange={setPer} opciones={[['7', '7 días'], ['30', '30 días'], ['mes', 'Este mes'], ['todo', 'Todo']]} />
+      </SecHead>
       {error && <ErrorBox mensaje={error} onRetry={recargar} />}
-      <div className="nu-desk">
-        <section className="dc">
-          <div className="dsech"><h3 className="dih"><span className="si"><Icon n="corte" /></span>Cierre del turno</h3><span className="dcount">{pend.length} ventas</span></div>
-          <p className="shint" style={{ margin: '0 0 14px' }}>La caja es compartida: el corte incluye todas las ventas que aún no tienen corte.</p>
-          <div className="frow2">
-            <Field label="Fondo inicial"><div className="money big"><span>$</span><input inputMode="decimal" placeholder="0" value={fondo} onChange={(e) => { const v = e.target.value.replace(/[^\d.]/g, ''); setFondo(v); localStorage.setItem(FONDO_KEY, v); }} /></div></Field>
-            <Field label="Efectivo contado" req><div className="money big"><span>$</span><input inputMode="decimal" placeholder="0" value={contado} onChange={(e) => setContado(e.target.value.replace(/[^\d.]/g, ''))} /></div></Field>
-          </div>
-          <div className="nu-tot" style={{ marginTop: 4 }}>
-            <div><span>Fondo inicial</span><b>{money(fondoN)}</b></div>
-            <div><span>Ventas en efectivo</span><b>{money(efectivo)}</b></div>
-            <div className="big"><span>Efectivo esperado</span><b>{money(esperado)}</b></div>
-            <div><span>Diferencia</span><b style={{ color: contado === '' ? 'var(--ink3)' : dif === 0 ? 'var(--ok)' : dif > 0 ? 'var(--warn)' : 'var(--bad)' }}>{contado === '' ? '—' : `${dif > 0 ? '+' : dif < 0 ? '−' : ''}${money(Math.abs(dif))}`}</b></div>
-          </div>
-          <button className="btn acc wide" style={{ marginTop: 16 }} disabled={guardando} onClick={cerrar}>{guardando ? <span className="nu-spin" /> : <Icon n="check" w={2.4} />}Hacer corte de caja</button>
-        </section>
-        <section className="dc">
-          <div className="dsech"><h3 className="dih"><span className="si"><Icon n="venta" /></span>Ventas del turno</h3></div>
-          <div className="nu-cartl" style={{ maxHeight: 360 }}>
-            {loading ? <Cargando /> : pend.length ? [...pend].reverse().map((v) => (
-              <div className="tpi" key={v.id}><span className="rk" style={{ color: 'var(--ink3)' }}><Icon n={v.paymentMethod === 'efectivo' ? 'dinero' : v.paymentMethod === 'tarjeta' ? 'tarjeta' : 'transferencia'} /></span>
-                <div><b className="mono" style={{ fontSize: 13 }}>{v.folio}</b><small>{v.time} · {v.items.map((i) => `${i.qty} ${i.name}`).join(', ')}</small></div><div className="qn">{money(v.total)}<small style={{ textTransform: 'capitalize' }}>{v.paymentMethod}</small></div></div>
-            )) : <div className="dempty">No hay ventas pendientes de corte.</div>}
-          </div>
-        </section>
-      </div>
-      <SecHead title="Historial de cortes" />
       <table>
-        <thead><tr><th>Corte</th><th>Fecha</th><th className="r">Ventas</th><th className="r">Total</th><th className="r">Efectivo esperado</th><th className="r">Contado</th><th className="r">Diferencia</th><th>Registró</th></tr></thead>
+        <thead><tr><th>Corte</th><th>Fecha</th><th>Caja</th><th>Responsable</th><th className="r">Total en el sistema</th><th className="r">Total en el reporte</th><th className="r">Resultado</th></tr></thead>
         <tbody>
-          {loading ? <Cargando cols={8} /> : cortes.length ? cortes.map((c) => {
-            const u = nombre(c.registeredBy);
-            return (
-              <tr className="r" key={c.id ?? c.folio}>
-                <td className="mono">{c.folio}</td>
-                <td className="dt"><b>{fechaCorta(deDMY(c.date))}</b><small>{c.time}</small></td>
-                <td className="num">{c.salesCount}</td>
-                <td className="num">{money(c.totalSales)}</td>
-                <td className="num">{money(c.expectedCash)}</td>
-                <td className="num">{money(c.countedCash)}</td>
-                <td className="num" style={{ color: c.difference === 0 ? 'var(--ok)' : c.difference > 0 ? 'var(--warn)' : 'var(--bad)', fontWeight: 700 }}>{c.difference === 0 ? 'Cuadra' : `${c.difference > 0 ? '+' : '−'}${money(Math.abs(c.difference))}`}</td>
-                <td><div className="huser">{u ? <><span className="av">{iniciales(u)}</span>{u}</> : <span className="none">—</span>}</div></td>
-              </tr>
-            );
-          }) : <EmptyRow cols={8} title="Sin cortes" text="Aquí verás cada cierre de turno con su fondo, efectivo esperado y diferencia." />}
+          {loading ? <Cargando cols={7} /> : lista.length ? lista.map((c) => (
+            <tr className="r" key={c.idCorte} style={{ cursor: 'pointer' }} onClick={() => onVer(c.idCorte)} title="Ver reporte">
+              <td className="mono">{c.folio}</td>
+              <td className="dt"><b>{fechaCorta(c.fecha)}</b><small>{horaDe(c.fecha)}</small></td>
+              <td>{c.areaNombre}</td>
+              <td><div className="huser">{c.registradoNombre ? <><span className="av">{iniciales(c.registradoNombre)}</span>{c.registradoNombre}</> : <span className="none">—</span>}</div></td>
+              <td className="num">{money(r2(c.esperado.efectivo + c.esperado.vouchers))}</td>
+              <td className="num">{money(r2(c.declarado.efectivo + c.declarado.vouchers))}</td>
+              <td className="num"><span className={`nu-dif ${tonoDif(c.diferencia.total)}`}>{resultado(c.diferencia.total)}</span></td>
+            </tr>
+          )) : <EmptyRow cols={7} title="Sin cortes" text="Aquí verás cada corte con lo registrado en el sistema, lo capturado en caja y la diferencia." />}
         </tbody>
       </table>
+    </>
+  );
+}
+
+/* --------------------------------- Página --------------------------------- */
+
+export default function Corte() {
+  const yo = useSesion();
+  const esAdmin = yo.rol === 'administrador';
+  const { data, loading, error, recargar } = useCarga(async () => {
+    const [config] = await Promise.all([cortes.configuracion()]);
+    return { config };
+  });
+  const [vista, setVista] = useState<'reportes' | 'corte'>('reportes');
+  const [areaAdmin, setAreaAdmin] = useState<AreaCaja>('recepcion');
+  const [recibo, setRecibo] = useState<ReciboCorte | null>(null);
+  const [ver, setVer] = useState<string | null>(null);
+  const denominaciones = data?.config.denominaciones ?? [];
+  const area = esAdmin ? areaAdmin : data?.config.areaPropia ?? null;
+
+  if (esAdmin && ver) return <ReporteDetalle id={ver} denominaciones={denominaciones} onVolver={() => setVer(null)} />;
+
+  const captura = (
+    <>
+      {recibo && (
+        <section className="dc" style={{ marginBottom: 22 }}>
+          <div className="nu-recibo"><div className="ok"><Icon n="check" w={2.4} /></div>
+            <h4>Corte {recibo.folio} enviado</h4>
+            <p>{recibo.areaNombre} · {fechaHora(recibo.fecha)} · Reportaste {money(recibo.declarado.efectivo)} en efectivo y {money(recibo.declarado.vouchers)} en vouchers.</p>
+            <p style={{ marginTop: 6 }}>La administración revisa el resultado.</p>
+            <button className="btn glass" style={{ marginTop: 14 }} onClick={() => setRecibo(null)}>Hacer otro corte</button></div>
+        </section>
+      )}
+      {!recibo && area && denominaciones.length > 0 && <CapturaCorte area={area} denominaciones={denominaciones} onEnviado={(r) => { setRecibo(r); void recargar(true); }} />}
+      {!recibo && !area && !loading && <div className="dempty">Tu usuario no tiene una caja asignada.</div>}
+    </>
+  );
+
+  return (
+    <>
+      {error && <ErrorBox mensaje={error} onRetry={recargar} />}
+      {esAdmin ? (
+        <>
+          <div className="tabrow" style={{ marginBottom: 22 }}>
+            <Tabs value={vista} onChange={setVista} tabs={[['reportes', 'Reportes'], ['corte', 'Hacer corte']]} />
+            {vista === 'corte' && <Periodo style={{ marginLeft: 'auto', borderLeft: 'none' }} etiqueta="Caja" value={areaAdmin} onChange={(a) => { setAreaAdmin(a); setRecibo(null); }}
+              opciones={[['recepcion', 'Recepción'], ['punto_venta', 'Punto de venta']]} />}
+          </div>
+          {vista === 'reportes' ? <Reportes onVer={setVer} /> : captura}
+        </>
+      ) : captura}
     </>
   );
 }

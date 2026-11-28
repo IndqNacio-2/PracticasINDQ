@@ -21,7 +21,7 @@ test('Recepción: rechaza sumas incorrectas, duplicados, importes inválidos y e
 });
 function servidor(disponible) {
   const root = path.resolve(__dirname, '..'), calls = [], routes = [];
-  const app = { use() {}, get() {}, patch() {}, delete() {}, post(route, fn) { routes.push({ route, fn }); } };
+  const app = { locals: {}, use() {}, get() {}, patch() {}, delete() {}, post(route, fn) { routes.push({ route, fn }); } };
   const reserva = { id: 1, cliente: 'Cliente', cliente_id: 7, tipo: 'cliente', estado: 'pendiente', estado_pago: 'pendiente', estado_cupo: 'confirmada', precio: '200.00' };
   const db = { release() {}, async query(sql, args) {
     calls.push({ sql, args });
@@ -36,7 +36,7 @@ function servidor(disponible) {
   const mocks = { 'dotenv/config': {}, 'node:crypto': require('node:crypto'), 'node:fs': fs, 'node:path': path,
     express: () => app, cors: () => () => {}, pg: { Pool }, './ticketService': { imprimirTicket: async () => false },
     './reservasFlujo': { marcarInasistencias: async () => 0, decorarReserva: x => x }, './validacionCliente': {}, './saludCliente': {},
-    './codigoCliente': {}, './menoresCliente': {}, './permisosPersonal': {}, './membresiasService': { registrarRutas() {} },
+    './codigoCliente': {}, './menoresCliente': {}, './permisosPersonal': {}, './membresiasService': { registrarRutas() {} }, './cortesiasService': { registrarRutas() {} },
     './codigosReserva': {}, './asistenciaService': { montarAsistencia: () => ({}) }, './accesoChecador': {}, './pagoMixto': { validarMixto } };
   mocks.express.json = () => () => {};
   const module = { exports: {} };

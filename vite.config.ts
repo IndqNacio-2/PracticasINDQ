@@ -41,6 +41,7 @@ export default defineConfig(({ mode }) => {
         '/pos/api': 'http://localhost:3000',
         '/admin/api': 'http://localhost:3000',
         '/cobro/api': 'http://localhost:3000',
+        '/movil/api': 'http://localhost:3000',
       },
       watch: {
         ignored: [

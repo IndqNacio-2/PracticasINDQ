@@ -4,43 +4,57 @@ import { admin, cobro, mensajeError } from '../lib/api';
 import { claveDia, fechaCorta, hora12, hoyClave, iniciales, money } from '../lib/format';
 import { useSesion } from '../shell/AppShell';
 import { Icon, type IconName } from '../ui/Icon';
-import { CobroDrawer, TicketDialog, type Ticket } from '../ui/Cobro';
-import { Avatar, Cargando, ErrorBox, IB, Kpis, useCarga, useFeedback } from '../ui/kit';
+import { CobroDrawer, TicketDialog, type DatosPago, type Ticket } from '../ui/Cobro';
+import { Avatar, Cargando, Drawer, ErrorBox, IB, Kpis, useCarga, useFeedback } from '../ui/kit';
 import { colorClase, estadoDe, horas, type Horario, type Reservacion } from './Reservaciones';
-import { compras as apiCompras, reservaciones as apiRes, type Compra } from '../lib/datos';
-import { optEntradas } from '../ui/VentaMembresia';
+import { apartados as apiApartados, clientes as apiClientes, compras as apiCompras, reservaciones as apiRes, type Apartado, type Compra } from '../lib/datos';
+import { optEntradas, optVigencia, VentaMembresia, type Membresia } from '../ui/VentaMembresia';
 
 const RST: Record<string, string> = { pend: 'Pendiente', conf: 'Confirmada', asis: 'Asistió', noas: 'No asistió', canc: 'Cancelada' };
-type Hallazgo = { r: Reservacion } | null;
+type Hallazgo = { r: Reservacion } | { a: Apartado } | null;
 
 export default function Recepcion() {
   const yo = useSesion();
   const nav = useNavigate();
   const { toast, confirmar } = useFeedback();
   const { data, error, loading, recargar } = useCarga(async () => {
-    const [kpis, horarios, compras, clases] = await Promise.all([
+    const [kpis, horarios, compras, clases, apartadas, membresias] = await Promise.all([
       cobro.get<{ ingresosHoy: number; clientesEsperados: number; totalReservas: number }>('/kpis').catch(() => ({ ingresosHoy: 0, clientesEsperados: 0, totalReservas: 0 })),
       admin.get<Horario[]>(`/horarios?fecha=${hoyClave()}&estatus=activo`).catch(() => [] as Horario[]),
       apiCompras.listar().catch(() => [] as Compra[]),
       admin.get<{ idClase: string; nombre: string; color?: string; estatus: string }[]>('/clases'),
+      apiApartados.listar('apartada').catch(() => [] as Apartado[]),
+      admin.get<Membresia[]>('/membresias').catch(() => [] as Membresia[]),
     ]);
+    const bloqueados = (await apiClientes.listar().catch(() => [])).filter((c) => c.bloqueoApp?.activo).length;
     const res = (await apiRes.listar(horarios)).filter((r) => r.fechaClase === hoyClave());
-    return { kpis, res, horarios, compras: compras.filter((c) => claveDia(new Date(c.fechaCreacion)) === hoyClave() || c.fechaInicio === hoyClave()), clases };
+    return { kpis, res, horarios, compras: compras.filter((c) => claveDia(new Date(c.fechaCreacion)) === hoyClave() || c.fechaInicio === hoyClave()), clases, apartadas, bloqueados,
+      // Solo las que se pueden vender: activas y con clases (las mismas que ve la app).
+      membresias: membresias.filter((m) => m.estatus === 'activo' && m.clasesIds?.length) };
   });
   const [codigo, setCodigo] = useState('');
   const [buscando, setBuscando] = useState(false);
   const [hallazgo, setHallazgo] = useState<Hallazgo>(null);
   const [codErr, setCodErr] = useState('');
   const [cobrarR, setCobrarR] = useState<Reservacion | null>(null);
+  const [cobrarA, setCobrarA] = useState<Apartado | null>(null);
   const [ticket, setTicket] = useState<Ticket | null>(null);
+  // Venta de membresías en recepción: elegir membresía → cobrar o apartar (misma mecánica que las clases).
+  const [elegirMem, setElegirMem] = useState(false);
+  const [vender, setVender] = useState<Membresia | null>(null);
 
   const buscar = async (valor = codigo) => {
     const c = valor.trim().toUpperCase().replace(/\s+/g, '');
-    const m = /^(NU|PQ)-?(\d{5})$/.exec(c) ?? /^(RSV)-?([A-Z0-9]{6})$/.exec(c);
-    if (!m) { setCodErr('Escribe un código con el formato NU-12345 (clase por pagar) o PQ-12345 (clase cubierta por membresía).'); return; }
+    const m = /^(NU|PQ|AP)-?(\d{5})$/.exec(c) ?? /^(RSV)-?([A-Z0-9]{6})$/.exec(c);
+    if (!m) { setCodErr('Escribe un código con el formato NU-12345 (clase por pagar), PQ-12345 (clase con membresía) o AP-12345 (membresía apartada).'); return; }
     const cod = `${m[1]}-${m[2]}`;
     setCodigo(cod); setCodErr(''); setBuscando(true); setHallazgo(null);
-    try { setHallazgo({ r: await apiRes.porCodigo(cod, data?.horarios ?? []) }); }
+    try {
+      if (m[1] === 'AP') {
+        const a = await apiApartados.porCodigo(cod);
+        if (a) setHallazgo({ a }); else setCodErr(`No existe una membresía apartada con el código ${cod}.`);
+      } else setHallazgo({ r: await apiRes.porCodigo(cod, data?.horarios ?? []) });
+    }
     catch (e) { setCodErr((e as { status?: number }).status === 404 ? `No existe una reservación con el código ${cod}.` : mensajeError(e)); }
     finally { setBuscando(false); }
   };
@@ -50,7 +64,7 @@ export default function Recepcion() {
     try {
       const { reservacion: x } = await apiRes.asistencia(r.idReservacion, data?.horarios ?? []);
       toast('Asistencia registrada', `${x.nombreCliente} · ${x.clase}`);
-      if (hallazgo && hallazgo.r.idReservacion === x.idReservacion) setHallazgo({ r: x });
+      if (hallazgo && 'r' in hallazgo && hallazgo.r.idReservacion === x.idReservacion) setHallazgo({ r: x });
       void recargar(true);
     } catch (e) { toast('No se pudo registrar', mensajeError(e), 'error'); }
   };
@@ -61,15 +75,24 @@ export default function Recepcion() {
       const r = await cobro.post<{ ticket: Ticket }>('/cobros', { reservaId: Number(cobrarR.idReservacion), ...p });
       r.ticket.usuario = `${yo.nombre} ${yo.apellidos}`.trim();
       toast('Cobro registrado', `${cobrarR.nombreCliente} · ${cobrarR.clase}`);
-      if (hallazgo) setHallazgo({ r: { ...hallazgo.r, estadoPago: 'pagado' } });
+      if (hallazgo && 'r' in hallazgo) setHallazgo({ r: { ...hallazgo.r, estadoPago: 'pagado' } });
       setCobrarR(null); setTicket(r.ticket); void recargar(true);
     } catch (e) { toast('No se pudo cobrar', mensajeError(e), 'error'); }
   };
+  const cobrarApartada = async (p: DatosPago) => {
+    if (!cobrarA) return;
+    try {
+      const r = await apiApartados.cobrar(cobrarA.idApartado, p);
+      toast('Membresía cobrada', `${cobrarA.nombreCliente}: ${cobrarA.nombre} ya está activa.`);
+      if (hallazgo && 'a' in hallazgo) setHallazgo({ a: { ...hallazgo.a, estado: 'cobrada' } });
+      setCobrarA(null); setTicket(r.ticket); void recargar(true);
+    } catch (e) { toast('No se pudo cobrar', mensajeError(e), 'error'); }
+  };
+  const apartadas = data?.apartadas ?? [];
   const res = data?.res ?? [];
   const vivas = res.filter((r) => r.estatus !== 'cancelada');
   const porCobrar = vivas.filter((r) => r.estadoPago !== 'pagado' && r.precio > 0 && ['pend', 'conf'].includes(estadoDe(r)) && r.estadoCupo !== 'espera');
   const vendidas = data?.compras ?? [];
-  const enEspera = vivas.filter((r) => r.estadoCupo === 'espera').length;
   const ahora = new Date();
   const ses = (data?.horarios ?? []).slice().sort((a, b) => a.horaInicio.localeCompare(b.horaInicio));
   const minutos = (h: string) => { const [a, b] = h.split(':').map(Number); return a * 60 + b; };
@@ -98,40 +121,53 @@ export default function Recepcion() {
     );
   };
 
+  const tarjetaApartado = (a: Apartado) => (
+    <div className="nu-hit">
+      <div className="rsum" style={{ paddingTop: 0 }}>
+        <Avatar texto={iniciales(a.nombreCliente)} size={42} />
+        <div><b>{a.nombreCliente}</b><small>Membresía <span className="rcode">{a.codigo}</span> · {a.origen === 'app' ? 'apartada en la app' : 'apartada en recepción'}</small></div>
+        <div className="rline"><span><b>{a.nombre}</b></span><span>{optEntradas(a.opcion)} · {optVigencia(a.opcion)}</span>
+          <span>{a.estado === 'apartada' ? <b style={{ color: 'var(--warn)' }}>Por pagar {money(a.precio)}</b> : a.estado === 'cobrada' ? 'Pagada' : 'Cancelada'}</span></div>
+      </div>
+      <div className="nu-hit-acts">{a.estado === 'apartada' && <button className="btn acc" onClick={() => setCobrarA(a)}><Icon n="dinero" />Cobrar {money(a.precio)}</button>}</div>
+    </div>
+  );
+
   const quick: [IconName, string, string, string][] = [
-    ['reservaciones', 'Nueva reservación', 'Aparta un lugar para un cliente o visitante.', '/reservaciones'],
+    ['reservaciones', 'Nueva reservación', 'Cliente, invitado de socio o cortesía.', '/reservaciones'],
     ['personaMas', 'Registrar cliente', 'Alta con salud, tutor y documentos si es menor.', '/clientes'],
-    ['membresias', 'Vender membresía', 'Cobra un paquete o membresía en el front desk.', '/membresias'],
+    ['membresias', 'Vender membresía', 'Cobra o aparta una membresía para un cliente.', '#vender'],
     ['clases', 'Ver horarios', 'Agenda de clases y lugares disponibles.', '/clases'],
   ];
 
   return (
     <>
       <Kpis items={[
-        { label: 'Ingresos de hoy', value: money(data?.kpis.ingresosHoy ?? 0), tono: 'accent', icon: 'dinero' },
+        // Sin importes cobrados: el corte de caja de recepción es a ciegas.
+        { label: 'Confirmaron en la app', value: (data?.res ?? []).filter((r) => r.confirmoCliente && r.estatus !== 'cancelada').length, tono: 'accent', icon: 'app' },
         { label: 'Reservaciones de hoy', value: vivas.length, tono: 'blue', icon: 'reservaciones' },
         { label: 'Clases por cobrar hoy', value: porCobrar.length, tono: 'warn', icon: 'alerta' },
-        { label: 'Membresías vendidas hoy', value: vendidas.length, tono: 'purple', icon: 'membresias' },
-        { label: 'En lista de espera hoy', value: enEspera, tono: 'bad', icon: 'reloj' },
+        { label: 'Membresías apartadas', value: apartadas.length, tono: 'purple', icon: 'membresias' },
+        { label: 'Bloqueados en la app', value: data?.bloqueados ?? 0, tono: 'bad', icon: 'candado' },
       ]} />
       {error && <ErrorBox mensaje={error} onRetry={recargar} />}
 
       <div className="nu-desk">
         <section className="dc">
-          <div className="dsech"><h3 className="dih"><span className="si"><Icon n="codigo" /></span>Buscar por código</h3><span className="dcount">NU · por pagar  ·  PQ · con membresía</span></div>
-          <p className="shint" style={{ margin: '0 0 12px' }}>Pide al cliente el código de su reservación (en la app o en su comprobante).</p>
+          <div className="dsech"><h3 className="dih"><span className="si"><Icon n="codigo" /></span>Buscar por código</h3><span className="dcount">NU · por pagar  ·  PQ · con membresía  ·  AP · membresía apartada</span></div>
+          <p className="shint" style={{ margin: '0 0 12px' }}>Pide al cliente el código de su reservación o de su membresía apartada (en la app o en su comprobante).</p>
           <form className="nu-codebar" onSubmit={(e) => { e.preventDefault(); void buscar(); }}>
-            <input className="mono" value={codigo} onChange={(e) => { setCodigo(e.target.value.toUpperCase()); setCodErr(''); }} placeholder="NU-12345 o PQ-12345" aria-label="Código de reservación" autoComplete="off" maxLength={8} />
+            <input className="mono" value={codigo} onChange={(e) => { setCodigo(e.target.value.toUpperCase()); setCodErr(''); }} placeholder="NU-12345, PQ-12345 o AP-12345" aria-label="Código de reservación o de membresía apartada" autoComplete="off" maxLength={8} />
             <button className="btn acc" disabled={buscando}>{buscando ? <span className="nu-spin" /> : <Icon n="buscar" />}Buscar</button>
           </form>
           {codErr && <div className="nu-error" style={{ marginTop: 12 }}><Icon n="alerta" /><span>{codErr}</span></div>}
-          {hallazgo && tarjetaReserva(hallazgo.r)}
+          {hallazgo && ('r' in hallazgo ? tarjetaReserva(hallazgo.r) : tarjetaApartado(hallazgo.a))}
         </section>
         <section className="dc">
           <div className="dsech"><h3 className="dih"><span className="si"><Icon n="flechaDer" /></span>Accesos rápidos</h3></div>
           <div className="dquick" style={{ gridTemplateColumns: 'repeat(2,1fr)' }}>
             {quick.map(([ic, t, d, to]) => (
-              <button className="dq" key={t} onClick={() => nav(to)}><span className="qi"><Icon n={ic} /></span><span style={{ flex: 1 }}><b>{t}</b><small>{d}</small></span><span className="qa"><Icon n="flechaDer" /></span></button>
+              <button className="dq" key={t} onClick={() => (to === '#vender' ? setElegirMem(true) : nav(to))}><span className="qi"><Icon n={ic} /></span><span style={{ flex: 1 }}><b>{t}</b><small>{d}</small></span><span className="qa"><Icon n="flechaDer" /></span></button>
             ))}
           </div>
         </section>
@@ -179,6 +215,20 @@ export default function Recepcion() {
         </div>
       </div>
 
+      <div className="mvcols" style={{ marginTop: 30, gridTemplateColumns: '1fr' }}>
+        <div className="mvcol">
+          <div className="mvch"><span className="mti in" style={{ background: 'var(--blue-bg, var(--purple-bg))', color: 'var(--blue, var(--purple))' }}>AP</span><h3>Membresías apartadas por cobrar</h3><em>{apartadas.length}</em></div>
+          {apartadas.length ? apartadas.slice(0, 10).map((a) => (
+            <div className="mvrow" key={a.idApartado} style={{ gridTemplateColumns: '34px minmax(0,1fr) auto auto' }}>
+              <Avatar texto={iniciales(a.nombreCliente)} size={34} />
+              <div className="mvt"><b>{a.nombreCliente}</b><small><span className="rcode">{a.codigo}</span> · {a.nombre} · {optEntradas(a.opcion)} · {a.origen === 'app' ? 'App' : 'Recepción'}</small></div>
+              <div className="mvq">{money(a.precio)}</div>
+              <IB icon="dinero" kind="mv" tip="Cobrar" onClick={() => setCobrarA(a)} />
+            </div>
+          )) : <div className="mvempty"><b>Sin apartados</b><span>Aquí verás las membresías apartadas desde la app o en recepción.</span></div>}
+        </div>
+      </div>
+
       <div className="sechrow" style={{ marginTop: 30 }}><h2 className="sech">Llegadas de hoy</h2></div>
       <table className="rtab">
         <thead><tr><th>Horario</th><th>Cliente</th><th>Clase</th><th>Estatus</th><th className="r">Acciones</th></tr></thead>
@@ -199,9 +249,28 @@ export default function Recepcion() {
         }) : <tr className="emptyrow"><td colSpan={5}><b>Sin llegadas</b>No hay reservaciones para hoy.</td></tr>}</tbody>
       </table>
 
-      <CobroDrawer open={!!cobrarR} onClose={() => setCobrarR(null)} titulo="Cobrar clase" sub={cobrarR?.codigo} total={cobrarR?.precio ?? 0} onCobrar={cobrarReserva}
+      <CobroDrawer mixto open={!!cobrarR} onClose={() => setCobrarR(null)} titulo="Cobrar clase" sub={cobrarR?.codigo} total={cobrarR?.precio ?? 0} onCobrar={cobrarReserva}
         resumen={cobrarR && <div className="rsum" style={{ paddingTop: 0 }}><Avatar texto={iniciales(cobrarR.nombreCliente)} size={42} /><div><b>{cobrarR.nombreCliente}</b><small>Reservación <span className="rcode">{cobrarR.codigo}</span></small></div>
           <div className="rline"><span><b>{cobrarR.clase}</b></span><span>{fechaCorta(cobrarR.fechaClase)} · {hora12(horas(cobrarR.horaClase).ini)}</span></div></div>} />
+      <CobroDrawer mixto open={!!cobrarA} onClose={() => setCobrarA(null)} titulo="Cobrar membresía apartada" sub={cobrarA?.codigo} total={cobrarA?.precio ?? 0} onCobrar={cobrarApartada}
+        resumen={cobrarA && <div className="rsum" style={{ paddingTop: 0 }}><Avatar texto={iniciales(cobrarA.nombreCliente)} size={42} /><div><b>{cobrarA.nombreCliente}</b><small>Membresía <span className="rcode">{cobrarA.codigo}</span></small></div>
+          <div className="rline"><span><b>{cobrarA.nombre}</b></span><span>{optEntradas(cobrarA.opcion)} · {optVigencia(cobrarA.opcion)}</span></div></div>} />
+      <Drawer open={elegirMem} onClose={() => setElegirMem(false)} title="Vender membresía" sub="Elige la membresía; después eliges al cliente y la presentación.">
+        <div className="lbl">Membresías a la venta</div>
+        {(data?.membresias ?? []).length ? (data?.membresias ?? []).map((m) => {
+          const costos = m.opciones.map((o) => o.costo).filter((x): x is number => x !== null);
+          return (
+            <button type="button" key={m.idMembresia} className="dq" style={{ width: '100%', marginBottom: 10 }} onClick={() => { setElegirMem(false); setVender(m); }}>
+              <span className="qi"><Icon n="membresias" /></span>
+              <span style={{ flex: 1, textAlign: 'left' }}><b>{m.nombre}</b><small>{m.opciones.length} {m.opciones.length === 1 ? 'presentación' : 'presentaciones'}{costos.length ? ` · desde ${money(Math.min(...costos))}` : ''}{m.complementos?.invitaciones ? ` · ${m.complementos.invitaciones} invitados al mes` : ''}</small></span>
+              <span className="qa"><Icon n="flechaDer" /></span>
+            </button>
+          );
+        }) : <div className="dempty">No hay membresías activas a la venta.</div>}
+      </Drawer>
+      <VentaMembresia open={!!vender} membresia={vender} onClose={() => setVender(null)}
+        onVendida={(t) => { setVender(null); setTicket(t); void recargar(true); }}
+        onApartada={(a) => { setVender(null); toast('Membresía apartada', `${a.nombreCliente}: ${a.nombre} · código ${a.codigo}. Se cobra al pagar en recepción.`); void recargar(true); }} />
       <TicketDialog ticket={ticket} onClose={() => setTicket(null)} />
     </>
   );

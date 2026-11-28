@@ -42,6 +42,13 @@ const usuarioSchema = new Schema(
         // consultas (select: false) ni en el JSON (se borra en el transform),
         // así nunca se expone al frontend. Solo auth.login la pide explícitamente.
         password: { type: String, required: true, select: false },
+
+        // Recuperación de contraseña desde el login: solo se guarda el hash del enlace y su vencimiento (30 min).
+        recuperacion: {
+            type: new Schema({ tokenHash: String, expira: Date, solicitado: Date }, { _id: false }),
+            default: null,
+            select: false,
+        },
     },
     {
         timestamps: { createdAt: 'fechaCreacion', updatedAt: false },
@@ -52,6 +59,7 @@ const usuarioSchema = new Schema(
                 delete ret.__v;
                 delete ret.password;
                 delete ret.numeroAcceso;
+                delete ret.recuperacion;
                 return ret;
             },
         },

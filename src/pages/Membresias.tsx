@@ -1,23 +1,23 @@
 import { useMemo, useState } from 'react';
 import { admin, mensajeError } from '../lib/api';
-import { compras as apiCompras, type Compra } from '../lib/datos';
+import { apartados as apiApartados, compras as apiCompras, type Apartado, type Compra } from '../lib/datos';
 import { claveDia, fechaCorta, hoyClave, iniciales, money, norm, sumarDias, hoy } from '../lib/format';
 import { useSesion } from '../shell/AppShell';
 import { Icon } from '../ui/Icon';
 import { TicketDialog, type Ticket } from '../ui/Cobro';
 import { Avatar, Cargando, Drawer, DrawerFooter, EmptyRow, ErrorBox, EstatusSeg, Field, IB, Kpis, PillEstatus, Search, SecHead, Tabs, useCarga, useFeedback } from '../ui/kit';
-import { optEntradas, optVigencia, VentaMembresia, type Membresia, type Opcion } from '../ui/VentaMembresia';
+import { optEntradas, optVigencia, type Membresia, type Opcion } from '../ui/VentaMembresia';
 
 interface Clase { idClase: string; nombre: string; descripcion: string; estatus: string; color?: string }
 export type { Compra };
 
 const COMPS: ['locker' | 'regaderas' | 'preventas' | 'desc', string][] = [['locker', 'Locker'], ['regaderas', 'Regaderas'], ['preventas', 'Preventas'], ['desc', 'Descuento en tienda']];
-const VIG: Record<Compra['vigencia'], [string, string]> = {
-  por_iniciar: ['Por iniciar', 'st-conf'], vigente: ['Vigente', 'st-asis'], vencida: ['Vencida', 'st-noas'],
+const VIG: Record<Compra['vigencia'] | 'por_pagar', [string, string]> = {
+  por_pagar: ['Pendiente de pago', 'st-pend'], por_iniciar: ['Por iniciar', 'st-conf'], vigente: ['Vigente', 'st-asis'], vencida: ['Vencida', 'st-noas'],
 };
 
 interface Fila { key: string; id?: string; ilim: boolean; e: string; n: string; u: 'dias' | 'meses'; c: string; porClase: Record<string, string> }
-interface Form { nombre: string; desc: string; cls: string[]; dist: 'compartida' | 'por_clase'; filas: Fila[]; comp: string[]; pct: string; kit: boolean; kitd: string; activo: boolean }
+interface Form { nombre: string; desc: string; cls: string[]; dist: 'compartida' | 'por_clase'; filas: Fila[]; comp: string[]; pct: string; inv: string; kit: boolean; kitd: string; activo: boolean }
 const nuevaFila = (): Fila => ({ key: Math.random().toString(36).slice(2), ilim: false, e: '', n: '', u: 'dias', c: '', porClase: {} });
 
 export default function Membresias() {
@@ -25,26 +25,27 @@ export default function Membresias() {
   const esAdmin = yo.rol === 'administrador';
   const { toast, confirmar } = useFeedback();
   const { data, setData, error, loading, recargar } = useCarga(async () => {
-    const [mem, clases, compras] = await Promise.all([
+    const [mem, clases, compras, apartadas] = await Promise.all([
       admin.get<Membresia[]>('/membresias'),
       admin.get<Clase[]>('/clases'),
       apiCompras.listar().catch(() => [] as Compra[]),
+      apiApartados.listar('apartada').catch(() => [] as Apartado[]),
     ]);
-    return { mem, clases, compras };
+    return { mem, clases, compras, apartadas };
   });
   const mem = data?.mem ?? [];
   const clases = data?.clases ?? [];
   const compras = data?.compras ?? [];
+  const apartadas = data?.apartadas ?? [];
   const [vista, setVista] = useState<'cat' | 'compras'>('cat');
   const [q, setQ] = useState('');
   const [mF, setMF] = useState<'all' | 'on' | 'off'>('all');
-  const [cF, setCF] = useState<'vigente' | 'vencida' | 'all'>('vigente');
+  const [cF, setCF] = useState<'por_pagar' | 'vigente' | 'vencida' | 'all'>('vigente');
   const [editId, setEditId] = useState<string | null>(null);
   const [abierto, setAbierto] = useState(false);
   const [f, setF] = useState<Form | null>(null);
   const [errs, setErrs] = useState<Record<string, string>>({});
   const [guardando, setGuardando] = useState(false);
-  const [vender, setVender] = useState<Membresia | null>(null);
   const [ticket, setTicket] = useState<Ticket | null>(null);
 
   const cName = (id: string) => clases.find((c) => c.idClase === id)?.nombre ?? 'Clase';
@@ -65,6 +66,9 @@ export default function Membresias() {
   const comprasF = compras
     .filter((c) => cF === 'all' || (cF === 'vigente' ? ['vigente', 'por_iniciar'].includes(c.vigencia) : c.vigencia === cF))
     .filter((c) => !q || norm(`${c.nombreCliente} ${c.folio} ${c.condiciones?.nombre}`).includes(norm(q)));
+  // Las apartadas (AP) se muestran arriba en "Por cobrar" y en "Todas".
+  const apartadasF = (cF === 'por_pagar' || cF === 'all' ? apartadas : [])
+    .filter((a) => !q || norm(`${a.nombreCliente} ${a.codigo} ${a.nombre}`).includes(norm(q)));
 
   /* ---------- formulario ---------- */
   const abrir = (m?: Membresia) => {
@@ -79,6 +83,7 @@ export default function Membresias() {
       })) : [nuevaFila()],
       comp: m ? [...(['locker', 'regaderas', 'preventas'] as const).filter((k) => m.complementos?.[k]), ...(m.complementos?.descuento ? ['desc'] : [])] : [],
       pct: m?.complementos?.descuento ? String(m.complementos.descuento.porcentaje) : '',
+      inv: m?.complementos?.invitaciones ? String(m.complementos.invitaciones) : '',
       kit: !!m?.kit, kitd: m?.kit ? [...m.kit.productos, ...m.kit.cortesias].join(', ') : '', activo: m ? m.estatus === 'activo' : true,
     });
     setErrs({}); setAbierto(true);
@@ -102,12 +107,13 @@ export default function Membresias() {
       return { ...(r.id ? { id: r.id } : {}), entradas, duracion: Number(r.n), unidadDuracion: r.u, distribucion: porClase ? 'por_clase' : 'compartida', ...(porClase ? { entradasPorClase: epc } : {}), costo: Number(r.c) };
     });
     if (f.comp.includes('desc') && !(Number(f.pct) > 0 && Number(f.pct) <= 100)) e.pct = 'Escribe un porcentaje entre 1 y 100.';
+    if (f.inv !== '' && !(Number(f.inv) >= 0 && Number(f.inv) <= 10)) e.inv = 'De 0 a 10 invitaciones por mes.';
     if (f.kit && !f.kitd.trim()) e.kit = 'Describe qué incluye el kit.';
     setErrs(e);
     if (Object.keys(e).length) return;
     const cuerpo = {
       nombre: f.nombre.trim(), descripcion: f.desc.trim(), clasesIds: f.cls, accesos: f.cls.map(cName), opciones,
-      complementos: { locker: f.comp.includes('locker'), regaderas: f.comp.includes('regaderas'), preventas: f.comp.includes('preventas'), descuento: f.comp.includes('desc') ? { porcentaje: Number(f.pct), aplicaEn: 'tienda' } : null },
+      complementos: { locker: f.comp.includes('locker'), regaderas: f.comp.includes('regaderas'), preventas: f.comp.includes('preventas'), descuento: f.comp.includes('desc') ? { porcentaje: Number(f.pct), aplicaEn: 'tienda' } : null, invitaciones: Number(f.inv || 0) },
       kit: f.kit ? { productos: f.kitd.split(/[,;\n]/).map((x) => x.trim().replace(/\.$/, '')).filter(Boolean), cortesias: [] } : null,
       estatus: f.activo ? 'activo' : 'inactivo',
     };
@@ -140,6 +146,16 @@ export default function Membresias() {
     } catch (err) { toast('No se pudo actualizar', mensajeError(err), 'error'); }
   };
 
+  const cancelarApartada = async (a: Apartado) => {
+    const ok = await confirmar({ t: `¿Cancelar el apartado ${a.codigo}?`, p: `${a.nombreCliente} ya no tendrá apartada la membresía ${a.nombre}. No se cobró nada.`, y: 'Sí, cancelar apartado', n: 'No, conservar' });
+    if (!ok) return;
+    try {
+      await apiApartados.cancelar(a.idApartado);
+      setData((d) => d && { ...d, apartadas: d.apartadas.filter((x) => x.idApartado !== a.idApartado) });
+      toast('Apartado cancelado', `${a.codigo} quedó cancelado.`);
+    } catch (e) { toast('No se pudo cancelar', mensajeError(e), 'error'); }
+  };
+
   const verTicket = async (c: Compra) => {
     try { setTicket(await apiCompras.ticket(c.idCompra)); }
     catch (e) { toast('No se pudo abrir el comprobante', mensajeError(e), 'error'); }
@@ -156,15 +172,15 @@ export default function Membresias() {
         { label: 'Precio desde', value: precios.length ? money(Math.min(...precios)) : '—', tono: 'accent', icon: 'etiqueta' },
         { label: 'Membresías vigentes', value: compras.filter((c) => c.vigencia === 'vigente').length, tono: 'blue', icon: 'grupo' },
       ] : [
+        { label: 'Apartadas por cobrar', value: apartadas.length, tono: 'purple', icon: 'reloj' },
         { label: 'Vendidas hoy', value: compras.filter((c) => claveDia(new Date(c.fechaCreacion)) === hk).length, tono: 'accent', icon: 'dinero' },
         { label: 'Membresías vigentes', value: compras.filter((c) => c.vigencia === 'vigente').length, tono: 'ok', icon: 'membresias' },
         { label: 'Por iniciar', value: compras.filter((c) => c.vigencia === 'por_iniciar').length, tono: 'blue', icon: 'calendario' },
         { label: 'Vencen en 7 días', value: porVencer, tono: 'warn', icon: 'alerta' },
-        { label: 'Vencidas', value: compras.filter((c) => c.vigencia === 'vencida').length, tono: 'bad', icon: 'reloj' },
       ]} />
       <div className="vsw" role="tablist" style={{ gridTemplateColumns: 'repeat(2,1fr)' }}>
         <button role="tab" className={vista === 'cat' ? 'on' : ''} onClick={() => setVista('cat')}><b>Catálogo de membresías</b><small>Accesos, vigencia y costo de cada presentación.</small></button>
-        <button role="tab" className={vista === 'compras' ? 'on' : ''} onClick={() => setVista('compras')}><b>Membresías de clientes</b><small>Membresías vendidas en recepción: vigentes, por iniciar y vencidas.</small></button>
+        <button role="tab" className={vista === 'compras' ? 'on' : ''} onClick={() => setVista('compras')}><b>Membresías de clientes</b><small>Apartadas (código AP) por cobrar, vigentes, por iniciar y vencidas.</small></button>
       </div>
 
       {vista === 'cat' ? (
@@ -189,8 +205,9 @@ export default function Membresias() {
                           {m.complementos?.regaderas && <span className="chip2"><Icon n="check" w={2.4} />Regaderas</span>}
                           {m.complementos?.preventas && <span className="chip2"><Icon n="check" w={2.4} />Preventas</span>}
                           {m.complementos?.descuento && <span className="chip2"><Icon n="check" w={2.4} />{m.complementos.descuento.porcentaje}% de descuento en tienda</span>}
+                          {!!m.complementos?.invitaciones && <span className="chip2"><Icon n="personaMas" />{m.complementos.invitaciones} {m.complementos.invitaciones === 1 ? 'invitado' : 'invitados'} al mes</span>}
                           {m.kit && <span className="chip2 kit" title={[...m.kit.productos, ...m.kit.cortesias].join(', ')}><Icon n="regalo" />Kit de bienvenida</span>}
-                          {!m.kit && !m.complementos?.locker && !m.complementos?.regaderas && !m.complementos?.preventas && !m.complementos?.descuento && <span className="noreg">Sin registro</span>}
+                          {!m.kit && !m.complementos?.locker && !m.complementos?.regaderas && !m.complementos?.preventas && !m.complementos?.descuento && !m.complementos?.invitaciones && <span className="noreg">Sin registro</span>}
                         </div></div>
                       </div>
                       <table className="otab"><thead><tr><th>Entradas</th><th>Vigencia</th><th>Costo</th></tr></thead><tbody>
@@ -198,7 +215,6 @@ export default function Membresias() {
                       </tbody></table>
                       <div className="mbtns">
                         {esAdmin && <button className="btn glass" onClick={() => abrir(m)}><Icon n="editar" />Editar</button>}
-                        {on && m.clasesIds?.length ? <button className="btn glass" onClick={() => setVender(m)}><Icon n="dinero" />Vender</button> : null}
                         {esAdmin && (on ? <button className="btn cancel out" onClick={() => alternar(m)}>Dar de baja</button> : <button className="btn ok2" onClick={() => alternar(m)}>Reactivar</button>)}
                       </div>
                     </article>
@@ -211,14 +227,28 @@ export default function Membresias() {
         </>
       ) : (
         <>
-          <SecHead title="Membresías de clientes"><Search value={q} onChange={setQ} placeholder="Buscar cliente, folio o membresía" /></SecHead>
-          <div className="tabrow"><Tabs value={cF} onChange={setCF} tabs={[['vigente', 'Vigentes y por iniciar', compras.filter((c) => ['vigente', 'por_iniciar'].includes(c.vigencia)).length], ['vencida', 'Vencidas', compras.filter((c) => c.vigencia === 'vencida').length], ['all', 'Todas', compras.length]]} /></div>
+          <SecHead title="Membresías de clientes"><Search value={q} onChange={setQ} placeholder="Buscar cliente, folio, código AP o membresía" /></SecHead>
+          <div className="tabrow"><Tabs value={cF} onChange={setCF} tabs={[['por_pagar', 'Por cobrar', apartadas.length], ['vigente', 'Vigentes', compras.filter((c) => ['vigente', 'por_iniciar'].includes(c.vigencia)).length], ['vencida', 'Vencidas', compras.filter((c) => c.vigencia === 'vencida').length], ['all', 'Todas', compras.length + apartadas.length]]} /></div>
           <table>
-            <thead><tr><th>Cliente</th><th>Folio</th><th>Membresía</th><th>Vigencia</th><th className="r">Precio</th><th>Estatus</th><th className="r">Acciones</th></tr></thead>
+            <thead><tr><th>Cliente</th><th>Folio / código</th><th>Membresía</th><th>Vigencia</th><th className="r">Precio</th><th>Estatus</th><th className="r">Acciones</th></tr></thead>
             <tbody>
-              {loading ? <Cargando cols={7} /> : comprasF.length ? comprasF.map((c) => (
+              {!loading && apartadasF.map((a) => (
+                <tr className="r" key={`ap-${a.idApartado}`}>
+                  <td><div className="rcli"><Avatar texto={iniciales(a.nombreCliente)} /><div><b>{a.nombreCliente}</b><small className="nu-origen"><Icon n={a.origen === 'app' ? 'app' : 'web'} />{a.origen === 'app' ? 'Apartada en la app' : 'Apartada en recepción'}</small></div></div></td>
+                  <td className="fade mono">{a.codigo}</td>
+                  <td><div className="rcls"><b>{a.nombre}</b><small>{`${optEntradas(a.opcion)} · ${optVigencia(a.opcion)}`}</small></div></td>
+                  <td className="fade dt"><span className="none">Al pagar</span></td>
+                  <td className="num">{money(a.precio)}</td>
+                  <td><span className={`pill ${VIG.por_pagar[1]}`}>{VIG.por_pagar[0]}</span></td>
+                  <td><div className="acts">
+                    <span className="rgtag" style={{ marginLeft: 0, marginRight: 6 }} title="Se cobra en Recepción con el código"><Icon n="recepcion" />Se cobra en Recepción</span>
+                    <IB icon="x" kind="off" tip="Cancelar apartado" label={`Cancelar apartado ${a.codigo}`} onClick={() => cancelarApartada(a)} />
+                  </div></td>
+                </tr>
+              ))}
+              {loading ? <Cargando cols={7} /> : comprasF.length || apartadasF.length ? comprasF.map((c) => (
                 <tr className={`r ${c.vigencia === 'vencida' ? 'inact' : ''}`} key={c.idCompra}>
-                  <td><div className="rcli"><Avatar texto={iniciales(c.nombreCliente)} /><div><b>{c.nombreCliente}</b><small style={{ textTransform: 'capitalize' }}>{c.metodoPago || 'Front desk'}</small></div></div></td>
+                  <td><div className="rcli"><Avatar texto={iniciales(c.nombreCliente)} /><div><b>{c.nombreCliente}</b></div></div></td>
                   <td className="fade mono">{c.folio || '—'}</td>
                   <td><div className="rcls"><b>{c.condiciones?.nombre}</b><small>{c.condiciones?.opcion ? `${optEntradas(c.condiciones.opcion)} · ${optVigencia(c.condiciones.opcion)}` : ''}</small></div></td>
                   <td className="fade dt">{c.fechaInicio ? <><b>{fechaCorta(c.fechaInicio)}</b><small>al {fechaCorta(c.fechaFin)}</small></> : <span className="none">Al pagar</span>}</td>
@@ -291,6 +321,10 @@ export default function Membresias() {
             <div className="cgrid">{COMPS.map(([k, l]) => (
               <label className="cpick" key={k}><input type="checkbox" checked={f.comp.includes(k)} onChange={(e) => upd({ comp: e.target.checked ? [...f.comp, k] : f.comp.filter((x) => x !== k) })} /><span className="box2" /><span>{l}</span></label>))}</div>
             {f.comp.includes('desc') && <Field label="Porcentaje de descuento en tienda" last error={errs.pct} style={{ marginTop: 14 }}><div className="pctw"><input inputMode="numeric" placeholder="10" maxLength={3} value={f.pct} onChange={(e) => upd({ pct: e.target.value.replace(/\D/g, '').slice(0, 3) })} /><span>%</span></div></Field>}
+            <Field label="Invitaciones por mes" opt last error={errs.inv} style={{ marginTop: 14 }}
+              hint="Cuántos invitados puede llevar el socio cada mes (0 = no permite). No se acumulan: se reinician cada mes y se pueden usar el mismo día para dos personas o para una persona en dos sesiones.">
+              <div className="unitw"><input inputMode="numeric" placeholder="0" maxLength={2} value={f.inv} onChange={(e) => { upd({ inv: e.target.value.replace(/\D/g, '').slice(0, 2) }); setErrs({ ...errs, inv: '' }); }} /><span>al mes</span></div>
+            </Field>
           </div>
           <div className="lbl">Kit de bienvenida <span className="opt">Opcional</span></div>
           <div className="sbox">
@@ -307,7 +341,6 @@ export default function Membresias() {
         </Drawer>
       )}
 
-      <VentaMembresia open={!!vender} membresia={vender} onClose={() => setVender(null)} onVendida={(t) => { setVender(null); setTicket(t); void recargar(true); }} />
       <TicketDialog ticket={ticket} onClose={() => setTicket(null)} />
     </>
   );

@@ -207,7 +207,7 @@ test('HTTP real aislado: reservas, cobros y KPIs requieren sesión y rol antes d
     express: backendRequire('express'), cors: backendRequire('cors'), pg: { Pool },
     './ticketService': {}, './reservasFlujo': {}, './validacionCliente': {}, './saludCliente': {},
     './codigoCliente': {}, './menoresCliente': {}, './permisosPersonal': permisos,
-    './membresiasService': { registrarRutas() {} }, './codigosReserva': {},
+    './membresiasService': { registrarRutas() {} }, './codigosReserva': {}, './cortesiasService': { registrarRutas() {} },
     './asistenciaService': { montarAsistencia: () => ({}) }, './accesoChecador': { accesoChecador: pass },
   });
   const server = app.listen(0, '127.0.0.1');

@@ -15,7 +15,8 @@ const validarFoto = (valor: unknown) => {
     return error ? { ok: false as const, error } : { ok: true as const, valor: typeof valor === 'string' ? valor : '' };
 };
 
-const ROLES: UserRole[] = ['administrador', 'entrenador', 'recepcion', 'vendedor'];
+// 'checador' es la cuenta del reloj checador: solo puede abrir esa pantalla.
+const ROLES: UserRole[] = ['administrador', 'entrenador', 'recepcion', 'vendedor', 'checador'];
 const esRol = (v: unknown): v is UserRole => typeof v === 'string' && (ROLES as string[]).includes(v);
 
 const MIN_PASSWORD = 3; // igual que el formulario del frontend

@@ -208,7 +208,7 @@ export default function Usuarios() {
           <div className="fld" style={{ marginBottom: 10 }}><label>Rol <em className="req">*</em></label></div>
           <div className={`roles-wrap ${errs.rol ? 'err' : ''}`}>
             <div className="roles">
-              {(Object.keys(ROLES) as RolUsuario[]).filter((r) => r !== 'checador' || f.rol === 'checador').map((r) => (
+              {(Object.keys(ROLES) as RolUsuario[]).map((r) => (
                 <button type="button" key={r} className={`role ${f.rol === r ? 'on' : ''}`} onClick={() => elegirRol(r)} disabled={esYo && r !== f.rol}>
                   <i /><span><b>{ROLES[r].n}</b><small>{ROLES[r].d}</small></span>
                 </button>

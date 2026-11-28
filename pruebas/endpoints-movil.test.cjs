@@ -38,12 +38,15 @@ async function ejecutar(fn) {
     '../models/Usuarios/usuarios': { Usuario: modelo([{ _id: 'e1' }]) },
     '../models/Horarios/horarios': { Horario: modelo([{ _id: 'h1', capacidadTotal: 3 }]) },
     '../models/Membresia/membresia.model': { Membresia: modelo([{ toJSON: () => ({ idMembresia: 'm1' }) }]) },
+    '../models/Notificaciones/notificacion': { Notificacion: modelo([]) },
+    '../lib/membresias-compartidas': { condicionesDe: () => ({}), apartados: { COLUMNAS: 'a.id', UUID: /^$/, aApartado: (r) => r } },
   });
   const rutas = cargar('backend-administrativa/src/routes/clientes-movil.routes.ts', {
     express, bcryptjs: reqAdmin('bcryptjs'), jsonwebtoken: jwt, 'node:crypto': require('node:crypto'),
     '../lib/cliente-compartido': {}, '../lib/asynchandler': { asyncHandler },
-    '../middleware/auth': { requireAuth: (_q, _s, n) => n(), requireRole: () => (_q, _s, n) => n() },
+    '../lib/mailer': { correoConfigurado: () => true, enviarCorreo: async () => {} },
     './consulta-movil.routes': consultas,
+    './reservas-movil.routes': { crearReservasMovil: () => express.Router(), crearSaludMovil: () => express.Router() },
   });
   const app = express(); app.use(express.json()); app.use('/api/movil', rutas.crearRutasClientesMovil(pool, () => secret));
   const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
@@ -54,7 +57,7 @@ async function ejecutar(fn) {
   finally { await new Promise(resolve => server.close(resolve)); }
 }
 test('todas las consultas móviles exigen sesión de cliente', () => ejecutar(async ({ get, calls }) => {
-  for (const route of ['/clases', '/horarios', '/membresias', '/membresias/mis-compras', '/reservaciones']) {
+  for (const route of ['/clases', '/horarios', '/membresias', '/membresias/mis-compras', '/reservaciones', '/invitaciones', '/notificaciones']) {
     const r = await get(route, ''); assert.equal(r.status, 401); assert.equal(r.headers.get('cache-control'), 'no-store');
   }
   assert.equal(calls.length, 0);
