@@ -70,13 +70,13 @@ export function usuarioGuardado(): Usuario | null {
    Checador            → solo el usuario de tipo checador (no aparece en ningún menú) */
 export type Modulo =
   | 'dashboard' | 'recepcion' | 'venta' | 'usuarios' | 'clientes' | 'clases' | 'membresias'
-  | 'reservaciones' | 'cortesias' | 'inventario' | 'movimientos' | 'merma' | 'gastos' | 'corte' | 'reportes' | 'checador';
+  | 'reservaciones' | 'cortesias' | 'inventario' | 'movimientos' | 'gastos' | 'corte' | 'reportes' | 'checador';
 
 export const MODULOS_POR_ROL: Record<Rol, Modulo[]> = {
   administrador: ['dashboard', 'usuarios', 'clientes', 'clases', 'membresias', 'reservaciones', 'cortesias', 'inventario', 'movimientos', 'gastos', 'corte', 'reportes'],
   // Recepción y punto de venta tienen cada uno su caja: gastos/ingresos y corte a ciegas de su área.
   recepcion: ['recepcion', 'clientes', 'clases', 'membresias', 'reservaciones', 'cortesias', 'inventario', 'gastos', 'corte'],
-  vendedor: ['venta', 'clientes', 'inventario', 'movimientos', 'merma', 'gastos', 'corte'],
+  vendedor: ['venta', 'clientes', 'inventario', 'movimientos', 'gastos', 'corte'],
   checador: ['checador'],
   entrenador: [],
 };
