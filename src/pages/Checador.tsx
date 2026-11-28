@@ -59,7 +59,7 @@ export default function Checador() {
         <small>{dia.charAt(0).toUpperCase() + dia.slice(1)} {ahora.getDate()} de {MES_LARGO[ahora.getMonth()]} de {ahora.getFullYear()}</small>
       </div>
       <form className="nu-codebar nu-codebig" onSubmit={buscar}>
-        <input ref={input} className="mono" value={codigo} onChange={(e) => setCodigo(e.target.value.toUpperCase())} placeholder="Escribe tu código (EMP-101)" aria-label="Código de acceso" autoComplete="off" />
+        <input ref={input} className="mono" value={codigo} onChange={(e) => setCodigo(e.target.value.toUpperCase())} placeholder="Escribe tu código (EMP101)" aria-label="Código de acceso" autoComplete="off" />
         <button className="btn acc" disabled={cargando || !codigo.trim()}>{cargando ? <span className="nu-spin" /> : <Icon n="entrar" />}Continuar</button>
       </form>
       {msg && (
