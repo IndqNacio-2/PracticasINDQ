@@ -186,8 +186,6 @@ export default function Clientes() {
         setData((d) => d && { ...d, clientes: d.clientes.map((x) => (x.idUsuario === editId ? c : x)) });
         toast('Cambios guardados', `Actualizamos los datos de ${c.nombre} ${c.apellidos}.`);
       } else {
-        console.log("guardando...")
-        console.log("datos", datos)
         const c = { ...await apiClientes.crear(datos), appActiva: false };
         setData((d) => d && { ...d, clientes: [c, ...d.clientes] });
         toast('Cliente registrado', `${c.nombre} ${c.apellidos} ya puede reservar clases. Para usar la app, que active su cuenta con ${c.correo}.`);

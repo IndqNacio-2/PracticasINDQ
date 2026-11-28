@@ -14,8 +14,6 @@ export function normalizarCliente(body: unknown, parcial = false): Record<string
             throw new Error(`El campo ${campo} no se puede modificar desde el móvil.`);
         }
     }
-    console.log("parcial...")
-    console.log("parcial", parcial)
     if (!parcial || b.nombre !== undefined || b.apellidos !== undefined) {
         if (typeof b.nombre !== 'string' || !esNombreValido(b.nombre)) throw new Error('El nombre debe contener al menos 3 letras y solo admite letras y espacios.');
         if (b.apellidos !== undefined && (typeof b.apellidos !== 'string' || !/^[\p{L}\p{M} ]+$/u.test(b.apellidos.trim()) || !b.apellidos.trim())) throw new Error('Los apellidos solo admiten letras y espacios.');
