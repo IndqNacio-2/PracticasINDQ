@@ -36,7 +36,7 @@ function servidor(disponible) {
   const mocks = { 'dotenv/config': {}, 'node:crypto': require('node:crypto'), 'node:fs': fs, 'node:path': path,
     express: () => app, cors: () => () => {}, pg: { Pool }, './ticketService': { imprimirTicket: async () => false },
     './reservasFlujo': { marcarInasistencias: async () => 0, decorarReserva: x => x }, './validacionCliente': {}, './saludCliente': {},
-    './codigoCliente': {}, './menoresCliente': {}, './permisosPersonal': {}, './membresiasService': { registrarRutas() {} },
+    './codigoCliente': {}, './menoresCliente': {}, './permisosPersonal': {}, './membresiasService': { registrarRutas() {} }, './cortesiasService': { registrarRutas() {} },
     './codigosReserva': {}, './asistenciaService': { montarAsistencia: () => ({}) }, './accesoChecador': {}, './pagoMixto': { validarMixto } };
   mocks.express.json = () => () => {};
   const module = { exports: {} };

@@ -249,7 +249,7 @@ export function crearRutasClientesMovil(pool: Pool, secreto: () => string | unde
     // Catálogos de salud para el formulario de registro (públicos, solo lectura).
     router.use(crearSaludMovil());
 
-    router.use(['/me', '/clases', '/horarios', '/membresias', '/reservaciones', '/notificaciones'], asyncHandler(async (req, res, next) => {
+    router.use(['/me', '/clases', '/horarios', '/membresias', '/reservaciones', '/notificaciones', '/invitaciones'], asyncHandler(async (req, res, next) => {
         let payload: jwt.JwtPayload;
         const secret = clave();
         try {

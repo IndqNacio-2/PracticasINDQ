@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { mensajeError } from '../lib/api';
 import { catalogoSalud, clientes as apiClientes, DOCS_MENOR as DOCS, membresiaDe, type Cliente, type DatosCliente, type ItemCatalogo } from '../lib/datos';
 import { celular, claveDia, coincideNombre, deClave, diasEntre, edad, fechaCorta, hoy, iniciales, mascaraCelular, MES, norm, okCorreo } from '../lib/format';
@@ -105,6 +106,20 @@ export default function Clientes() {
   const [errs, setErrs] = useState<Record<string, string>>({});
   const [guardando, setGuardando] = useState(false);
   const original = useRef<Cliente | null>(null);
+  // ?nuevo=1&volver=reservaciones&tipo=invitado|cortesia… : abre el alta y, al guardar, regresa a la reservación.
+  const [params] = useSearchParams();
+  const navegar = useNavigate();
+  const volver = useRef<URLSearchParams | null>(null);
+  useEffect(() => {
+    if (params.get('nuevo') !== '1' || !data) return;
+    if (params.get('volver') === 'reservaciones') {
+      const q = new URLSearchParams();
+      for (const k of ['tipo', 'anfitrion', 'codigo']) { const v = params.get(k); if (v) q.set(k, v); }
+      volver.current = q;
+    }
+    abrir();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
 
   const maxFecha = claveDia(new Date());
   const tieneMem = (c: Cliente) => {
@@ -171,9 +186,17 @@ export default function Clientes() {
         setData((d) => d && { ...d, clientes: d.clientes.map((x) => (x.idUsuario === editId ? c : x)) });
         toast('Cambios guardados', `Actualizamos los datos de ${c.nombre} ${c.apellidos}.`);
       } else {
+        console.log("guardando...")
+        console.log("datos", datos)
         const c = { ...await apiClientes.crear(datos), appActiva: false };
         setData((d) => d && { ...d, clientes: [c, ...d.clientes] });
         toast('Cliente registrado', `${c.nombre} ${c.apellidos} ya puede reservar clases. Para usar la app, que active su cuenta con ${c.correo}.`);
+        if (volver.current) {
+          const q = volver.current; volver.current = null; q.set('cliente', c.idUsuario);
+          setAbierto(false);
+          navegar(`/reservaciones?${q.toString()}`);
+          return;
+        }
       }
       setAbierto(false);
     } catch (err) {
@@ -248,7 +271,7 @@ export default function Clientes() {
             return (
               <tr key={c.idUsuario} className={`r ${on ? '' : 'inact'}`}>
                 <td><div className="who"><Avatar texto={iniciales(c.nombre, c.apellidos)} />
-                  <div><b>{n}</b><small className="nu-origen"><Icon n={c.origenRegistro === 'movil' ? 'app' : 'web'} />{c.origenRegistro === 'movil' ? 'Registro desde la app' : 'Registro en web'} · <span className="mono">{c.codigoAcceso}</span></small></div></div></td>
+                  <div><b>{n}</b><small className="nu-origen"><Icon n={c.origenRegistro === 'movil' ? 'app' : 'web'} />{c.origenRegistro === 'movil' ? 'Registro desde la app' : 'Registro en web'}</small></div></div></td>
                 <td className="fade mail">{c.correo}</td>
                 <td className="fade">{c.telefono ? celular(c.telefono) : <span className="none">Sin registrar</span>}</td>
                 <td className="fade"><div className="bday"><div>
@@ -340,7 +363,7 @@ export default function Clientes() {
             textoOn={<><b style={{ color: 'var(--ink)' }}>Puede reservar clases</b> y comprar paquetes.</>}
             textoOff={<><b style={{ color: 'var(--ink)' }}>No podrá reservar clases.</b> Su historial se conserva.</>} />
         </div>
-        <div className="note"><Icon n="membresias" /><span>Las <b>membresías</b> se venden y se consultan en el módulo de Membresías; no se modifican desde este formulario.</span></div>
+        <div className="note"><Icon n="membresias" /><span>Las <b>membresías</b> se venden en Recepción o se apartan desde la app; se consultan en el módulo de Membresías.</span></div>
       </Drawer>
     </>
   );

@@ -131,3 +131,32 @@ No se trajo
 checador en la web.
 
 Pruebas: `node --test pruebas/reservas-movil.test.cjs pruebas/activacion-cuenta.test.cjs`.
+
+## Confirmar asistencia e invitados — 26 de noviembre de 2026
+
+Todas requieren `Authorization: Bearer <token>` del cliente.
+
+| Método y ruta | Cuerpo / query | Respuesta |
+| --- | --- | --- |
+| POST `/reservaciones/:id/confirmar-asistencia` | — | Reservación + `mensaje`. El cliente confirma que sí va a asistir. Se puede desde 24 h antes hasta 10 min antes de la clase, con lugar confirmado (no en lista de espera). 409 con el motivo si no se puede. |
+| GET `/invitaciones` | `?fecha=AAAA-MM-DD` (por defecto hoy) | `{ mes, disponibles, membresias: [{ idCompra, nombre, clasesIds, total, usadas, disponibles }] }`. Invitaciones del mes de esa fecha. |
+| POST `/reservaciones/invitado` | `{ idHorario, invitado: { nombre, apellidos?, correo, telefono?, enfermedades?, lesiones? } }` | 201: reservación del invitado + `mensaje` + `invitadoRegistrado`. El invitado se registra con los mismos datos que `/auth/registro`, salvo la contraseña, y puede activar su cuenta después. Si su correo ya existe, se usa ese cliente. |
+
+**Reglas de las invitaciones:**
+- La membresía define `invitaciones` por mes en el catálogo; se fija al venderse.
+- No se acumulan: cada mes de calendario empieza de nuevo.
+- Se pueden usar el mismo día para dos personas o para una persona en dos sesiones.
+- La membresía debe estar vigente el día de la clase e incluir esa clase.
+- El invitado ocupa un lugar, tiene su propio código `PQ-` y no paga. No consume entradas de la membresía del socio.
+- Una invitación cancelada se devuelve; si el invitado no asiste, la invitación cuenta como usada.
+
+**Campos nuevos en cada reservación:**
+
+| Campo | Contenido |
+| --- | --- |
+| `asistenciaConfirmadaCliente`, `puedeConfirmar`, `motivoNoConfirmar`, `confirmableDesde`, `confirmableHasta` | Confirmación de asistencia desde la app |
+| `invitadoPor` | `{ idCliente, nombre }` del socio que invitó, o `null` |
+| `cortesia` | Código de cortesía con que se reservó, o `null` |
+| `pago.tipo` | Ahora también puede ser `invitacion` o `cortesia` |
+
+Pruebas: `node --test pruebas/reservas-movil.test.cjs pruebas/caja-cortesias.test.cjs`.

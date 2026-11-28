@@ -14,6 +14,8 @@ export interface MembresiaDatos {
         regaderas: boolean;
         preventas: boolean;
         descuento: { porcentaje: number; aplicaEn: string } | null;
+        /** Invitados por mes de calendario (0 = no permite invitados). No se acumulan. */
+        invitaciones?: number;
     };
     kit: { productos: string[]; cortesias: string[] } | null;
 }
@@ -126,6 +128,11 @@ export function validarMembresia(b: any): Resultado {
         descuento = { porcentaje, aplicaEn: esTexto(c.descuento.aplicaEn) ? c.descuento.aplicaEn.trim() : '' };
     }
 
+    const invitaciones = c.invitaciones === undefined || c.invitaciones === null || c.invitaciones === '' ? 0 : Number(c.invitaciones);
+    if (!Number.isInteger(invitaciones) || invitaciones < 0 || invitaciones > 10) {
+        return { ok: false, error: 'Las invitaciones por mes deben ser un número entero de 0 a 10' };
+    }
+
     let kit: MembresiaDatos['kit'] = null;
     if (b.kit) {
         if (typeof b.kit !== 'object' || Array.isArray(b.kit)) return { ok: false, error: 'El kit de bienvenida es inválido' };
@@ -147,7 +154,7 @@ export function validarMembresia(b: any): Resultado {
             accesos,
             ...(clasesIds ? { clasesIds } : {}),
             opciones,
-            complementos: { locker: !!c.locker, regaderas: !!c.regaderas, preventas: !!c.preventas, descuento },
+            complementos: { locker: !!c.locker, regaderas: !!c.regaderas, preventas: !!c.preventas, descuento, invitaciones },
             kit,
         },
     };

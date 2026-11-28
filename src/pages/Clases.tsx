@@ -384,7 +384,7 @@ export default function Clases() {
                   </tr>
                 );
               })}
-              {!cambios.filter((s) => chF === 'all' || tipoCambio(s) === chF).length && <EmptyRow cols={5} title="Sin cambios" text="Aquí verás las sesiones movidas, canceladas o agregadas." />}
+              {!cambios.filter((s) => chF === 'all' || tipoCambio(s) === chF).length && <EmptyRow cols={5} title="Sin cambios registrados" text="Aquí verás las sesiones movidas, canceladas o agregadas." />}
             </tbody>
           </table>
         </div>

@@ -9,7 +9,7 @@ import { Icon } from './Icon';
 export interface Opcion { id: string; entradas: number | null; duracion?: number; unidadDuracion?: 'dias' | 'meses'; vigenciaDias?: number; distribucion?: 'compartida' | 'por_clase'; entradasPorClase?: Record<string, number>; costo: number | null }
 export interface Membresia {
   idMembresia: string; nombre: string; descripcion: string; estatus: 'activo' | 'inactivo'; accesos: string[]; clasesIds?: string[];
-  opciones: Opcion[]; complementos: { locker: boolean; regaderas: boolean; preventas: boolean; descuento: { porcentaje: number; aplicaEn: string } | null };
+  opciones: Opcion[]; complementos: { locker: boolean; regaderas: boolean; preventas: boolean; descuento: { porcentaje: number; aplicaEn: string } | null; invitaciones?: number };
   kit: { productos: string[]; cortesias: string[] } | null;
 }
 type ClienteMin = Cliente;

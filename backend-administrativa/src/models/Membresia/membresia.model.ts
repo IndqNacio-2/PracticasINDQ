@@ -30,6 +30,8 @@ const membresiaSchema = new Schema(
             locker: { type: Boolean, default: false },
             regaderas: { type: Boolean, default: false },
             preventas: { type: Boolean, default: false },
+            // Invitados por mes de calendario (0 = no permite). Se copia a la compra al venderse.
+            invitaciones: { type: Number, default: 0, min: 0, max: 10 },
             descuento: {
                 type: new Schema(
                     { porcentaje: { type: Number, required: true }, aplicaEn: { type: String, default: '' } },

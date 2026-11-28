@@ -62,7 +62,64 @@ async function buscarCobertura(db, clienteId, claseId, fecha) {
   }
   return null;
 }
+/*
+ * Invitados: una membresía puede incluir N invitaciones por mes de calendario (complementos.invitaciones,
+ * guardado en las condiciones de la compra). No se acumulan: cada mes empieza de nuevo. Una invitación
+ * cancelada se devuelve; una inasistencia del invitado sí cuenta. Se pueden usar el mismo día para dos
+ * personas o para la misma persona en dos sesiones.
+ */
+const invitacionesPorMes = (compra) => {
+  const n = Number(compra?.condiciones?.complementos?.invitaciones ?? 0);
+  return Number.isInteger(n) && n > 0 ? n : 0;
+};
+async function invitacionesUsadas(db, compraId, fecha) {
+  return (await db.query(`SELECT COUNT(*)::int AS n FROM webcobro.reservas
+    WHERE invitacion_compra_id = $1 AND estado <> 'cancelado' AND left(fecha, 7) = left($2, 7)`, [compraId, fecha])).rows[0].n;
+}
+// Compra vigente del anfitrión en esa fecha, que incluye la clase y aún tiene invitaciones ese mes.
+// Bloquea las compras (misma regla que buscarCobertura) para no gastar la última invitación dos veces.
+async function buscarInvitacion(db, anfitrionId, claseId, fecha) {
+  const compras = (await db.query(`SELECT *, to_char(fecha_inicio, 'YYYY-MM-DD') AS inicio,
+      to_char(fecha_fin, 'YYYY-MM-DD') AS fin FROM webcobro.membresias_compras
+      WHERE cliente_id = $1 AND fecha_inicio <= $2::date AND fecha_fin >= $2::date
+      ORDER BY fecha_fin, id FOR UPDATE`, [anfitrionId, fecha])).rows;
+  for (const compra of compras) {
+    const total = invitacionesPorMes(compra);
+    if (!total || !compra.condiciones.clasesIds.includes(claseId)) continue;
+    const usadas = await invitacionesUsadas(db, compra.id, fecha);
+    if (usadas < total) return { compra, total, usadas, disponibles: total - usadas };
+  }
+  return null;
+}
+// Lo que ve el socio: cuántas invitaciones le quedan en el mes de `fecha` por cada membresía vigente.
+async function resumenInvitaciones(db, clienteId, fecha) {
+  const compras = (await db.query(`SELECT id, condiciones, to_char(fecha_inicio, 'YYYY-MM-DD') AS inicio,
+      to_char(fecha_fin, 'YYYY-MM-DD') AS fin FROM webcobro.membresias_compras
+      WHERE cliente_id = $1 AND fecha_fin >= $2::date ORDER BY fecha_fin, id`, [clienteId, fecha])).rows;
+  const resultado = [];
+  for (const c of compras) {
+    const total = invitacionesPorMes(c);
+    if (!total) continue;
+    const usadas = await invitacionesUsadas(db, c.id, fecha);
+    resultado.push({ idCompra: String(c.id), nombre: c.condiciones.nombre, mes: fecha.slice(0, 7), fechaInicio: c.inicio, fechaFin: c.fin,
+      clasesIds: c.condiciones.clasesIds, total, usadas, disponibles: Math.max(0, total - usadas) });
+  }
+  return resultado;
+}
 async function validarReagenda(db, reserva, fecha, claseId) {
+  if (reserva.invitacionCompraId) {
+    // Invitado: el nuevo horario debe caer en la vigencia de la membresía del anfitrión y, si cambia
+    // de mes, todavía debe quedar una invitación en ese mes.
+    const compra = (await db.query(`SELECT id, condiciones, to_char(fecha_inicio, 'YYYY-MM-DD') AS inicio,
+      to_char(fecha_fin, 'YYYY-MM-DD') AS fin FROM webcobro.membresias_compras WHERE id = $1 FOR UPDATE`, [reserva.invitacionCompraId])).rows[0];
+    if (!compra || fecha < compra.inicio || fecha > compra.fin || !compra.condiciones.clasesIds.includes(claseId)) {
+      throw fallo('El nuevo horario no está cubierto por la membresía de quien invitó.');
+    }
+    if (fecha.slice(0, 7) !== String(reserva.fecha).slice(0, 7) && await invitacionesUsadas(db, compra.id, fecha) >= invitacionesPorMes(compra)) {
+      throw fallo('Quien invitó ya no tiene invitaciones disponibles en el mes del nuevo horario.');
+    }
+    return;
+  }
   if (!reserva.membresiaCompraId) return;
   const compra = (await db.query(`SELECT condiciones, to_char(fecha_inicio, 'YYYY-MM-DD') AS inicio,
     to_char(fecha_fin, 'YYYY-MM-DD') AS fin FROM webcobro.membresias_compras WHERE id = $1`, [reserva.membresiaCompraId])).rows[0];
@@ -297,4 +354,4 @@ function registrarRutas(app, pool, adminApi) {
     } finally { db?.release(); }
   });
 }
-module.exports = { registrarRutas, buscarCobertura, validarReagenda, saldo, finVigencia, condicionesDe, ticketCompra, datosPago };
+module.exports = { registrarRutas, buscarCobertura, buscarInvitacion, resumenInvitaciones, invitacionesPorMes, validarReagenda, saldo, finVigencia, condicionesDe, ticketCompra, datosPago };

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { admin, cobro, mensajeError } from '../lib/api';
-import { clientes as apiClientes, reservaciones as apiRes, type Cliente, type Reservacion } from '../lib/datos';
-import { claveDia, coincideNombre, deClave, diasEntre, DOW, hora12, hoy, hoyClave, iniciales, MES, money, norm, sumarDias } from '../lib/format';
+import { clientes as apiClientes, cortesias as apiCortesias, esCodigoCortesia, invitaciones as apiInvitaciones, reservaciones as apiRes, type Cliente, type InvitacionesMes, type Reservacion } from '../lib/datos';
+import { claveDia, coincideNombre, deClave, diasEntre, DOW, hora12, hoy, hoyClave, iniciales, MES, MES_LARGO, money, norm, sumarDias } from '../lib/format';
 import { useSesion } from '../shell/AppShell';
 import { Icon } from '../ui/Icon';
 import { CobroDrawer, TicketDialog, type Ticket } from '../ui/Cobro';
@@ -14,6 +15,26 @@ export interface Horario {
 }
 interface Clase { idClase: string; nombre: string; color?: string; estatus: string }
 type ClienteMin = Cliente;
+const MES_NOMBRE = (aaaamm: string) => MES_LARGO[Number(aaaamm.slice(5, 7)) - 1] ?? aaaamm;
+// Solo clientes registrados reservan (los visitantes anteriores se ven en el historial).
+type TipoReserva = 'cliente' | 'invitado' | 'cortesia';
+
+/** Buscador de cliente registrado (nombre y/o apellido), con opción de registrar uno nuevo. */
+function PickerCliente({ clientes, valor, onChange, excluir, error, label, onRegistrar, registrarTxt = 'Registrar cliente' }: {
+  clientes: ClienteMin[]; valor: ClienteMin | null; onChange: (c: ClienteMin | null) => void; excluir?: string; error?: string; label: string;
+  onRegistrar?: () => void; registrarTxt?: string;
+}) {
+  const [q, setQ] = useState('');
+  const sugeridos = q.trim() ? clientes.filter((c) => c.idUsuario !== excluir && coincideNombre(`${c.nombre} ${c.apellidos}`, q)).slice(0, 6) : [];
+  return (
+    <Field label={label} req last error={error}
+      hint={onRegistrar && !valor ? <>¿No está registrado? <button type="button" className="plink" onClick={onRegistrar}>{registrarTxt}</button></> : undefined}>
+      {valor ? <div className="nu-pick"><span><b>{valor.nombre} {valor.apellidos}</b></span><button type="button" className="plink" onClick={() => { onChange(null); setQ(''); }}>Cambiar</button></div>
+        : <div className="nu-combo"><div className="hadd"><input placeholder="Buscar por nombre y/o apellido" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+          {sugeridos.length > 0 && <ul className="nu-opts">{sugeridos.map((c) => <li key={c.idUsuario} onMouseDown={(e) => { e.preventDefault(); onChange(c); setQ(''); }}>{c.nombre} {c.apellidos}</li>)}</ul>}</div>}
+    </Field>
+  );
+}
 
 type Est = 'pend' | 'conf' | 'asis' | 'noas' | 'canc';
 const RST: Record<Est, string> = { pend: 'Pendiente', conf: 'Confirmada', asis: 'Asistió', noas: 'No asistió', canc: 'Cancelada' };
@@ -62,6 +83,8 @@ export function SlotPicker({ horarios, clase, valor, onChange, excluir }: { hora
 export default function Reservaciones() {
   const yo = useSesion();
   const { toast, confirmar } = useFeedback();
+  const navegar = useNavigate();
+  const [params, setParams] = useSearchParams();
   const { data, setData, error, loading, recargar } = useCarga(async () => {
     // Todos los horarios sirven para mostrar el coach de cada reservación; los reservables, para elegir lugar.
     const [todos, horarios, clases, clientes] = await Promise.all([
@@ -82,9 +105,13 @@ export default function Reservaciones() {
   const [rgSlot, setRgSlot] = useState('');
   const [nuevo, setNuevo] = useState(false);
   const [nCli, setNCli] = useState<ClienteMin | null>(null);
-  const [nQ, setNQ] = useState('');
-  const [nVisit, setNVisit] = useState('');
-  const [nTipo, setNTipo] = useState<'cliente' | 'visitante'>('cliente');
+  const [nTipo, setNTipo] = useState<TipoReserva>('cliente');
+  // Invitado: socio que invita (anfitrión) e invitaciones que le quedan en el mes de la clase.
+  const [nHost, setNHost] = useState<ClienteMin | null>(null);
+  const [nInv, setNInv] = useState<InvitacionesMes | null>(null);
+  // Cortesía: código CT-XXXXXX y su validación para la fecha de la clase.
+  const [nCod, setNCod] = useState('');
+  const [nCodOk, setNCodOk] = useState<{ ok: boolean; texto: string } | null>(null);
   const [nCls, setNCls] = useState('');
   const [nSlot, setNSlot] = useState('');
   const [nErr, setNErr] = useState<Record<string, string>>({});
@@ -125,22 +152,52 @@ export default function Reservaciones() {
     };
   };
 
+  const slotElegido = (data?.horarios ?? []).find((h) => h.idHorario === nSlot);
+  const fechaInv = slotElegido?.fecha ?? hoyClave();
+  // Invitaciones del socio para el mes de la clase elegida (o el mes actual).
+  useEffect(() => {
+    setNInv(null);
+    if (nTipo !== 'invitado' || !nHost) return;
+    let vivo = true;
+    apiInvitaciones(nHost.idUsuario, fechaInv).then((r) => { if (vivo) setNInv(r); }).catch(() => { if (vivo) setNInv({ mes: fechaInv.slice(0, 7), disponibles: 0, membresias: [] }); });
+    return () => { vivo = false; };
+  }, [nTipo, nHost, fechaInv]);
+  // Valida el código de cortesía para la fecha de la clase.
+  useEffect(() => {
+    setNCodOk(null);
+    if (nTipo !== 'cortesia' || !esCodigoCortesia(nCod)) return;
+    let vivo = true;
+    const t = setTimeout(() => {
+      apiCortesias.validar(nCod.replace(/^CT-?/i, 'CT-'), slotElegido?.fecha)
+        .then((c) => { if (vivo) setNCodOk(c.usable ? { ok: true, texto: `${c.descripcion} · válida hasta el ${c.vigenteHasta}` } : { ok: false, texto: c.motivo ?? 'No se puede usar.' }); })
+        .catch((err) => { if (vivo) setNCodOk({ ok: false, texto: mensajeError(err) }); });
+    }, 250);
+    return () => { vivo = false; clearTimeout(t); };
+  }, [nTipo, nCod, slotElegido?.fecha]);
+
   const crear = async () => {
     const e: Record<string, string> = {};
-    if (nTipo === 'cliente' && !nCli) e.cli = 'Elige un cliente.';
-    if (nTipo === 'visitante' && nVisit.trim().length < 3) e.cli = 'Escribe el nombre del visitante.';
+    if ((nTipo === 'cliente' || nTipo === 'cortesia') && !nCli) e.cli = 'Elige un cliente.';
+    if (nTipo === 'invitado') {
+      if (!nHost) e.host = 'Elige al socio que invita.';
+      if (!nCli) e.cli = 'Elige al invitado.';
+      else if (nHost && nCli.idUsuario === nHost.idUsuario) e.cli = 'El invitado debe ser otra persona.';
+      if (nInv && nInv.disponibles <= 0) e.host = 'Este socio no tiene invitaciones disponibles en ese mes.';
+    }
+    if (nTipo === 'cortesia' && !esCodigoCortesia(nCod)) e.cod = 'Escribe el código de cortesía (CT-XXXXXX).';
+    if (nTipo === 'cortesia' && nCodOk && !nCodOk.ok) e.cod = nCodOk.texto;
     if (!nSlot) e.slot = 'Elige un horario.';
     setNErr(e);
     if (Object.keys(e).length) return;
     setGuardando(true);
     try {
-      const horario = (data?.horarios ?? []).find((h) => h.idHorario === nSlot)!;
-      const { reservacion: r } = await apiRes.crear(nTipo === 'cliente'
-        ? { horario, cliente: { id: nCli!.idUsuario, nombre: `${nCli!.nombre} ${nCli!.apellidos}`.trim() } }
-        : { horario, visitante: nVisit.trim() }, data?.todos ?? []);
+      const horario = slotElegido!;
+      const cliente = nCli ? { id: nCli.idUsuario, nombre: `${nCli.nombre} ${nCli.apellidos}`.trim() } : undefined;
+      const { reservacion: r, mensaje } = await apiRes.crear({ horario, cliente: cliente!, ...(nTipo === 'invitado' ? { invitadoPor: nHost!.idUsuario } : {}), ...(nTipo === 'cortesia' ? { cortesia: nCod.replace(/^CT-?/i, 'CT-').toUpperCase() } : {}) },
+      data?.todos ?? []);
       setData((d) => d && { ...d, res: [r, ...d.res] });
       setNuevo(false);
-      toast('Reservación creada', `${r.nombreCliente}: ${r.clase}, ${r.fechaClase} a las ${hora12(horas(r.horaClase).ini)} · Código ${r.codigo}${r.estadoCupo === 'espera' ? ' (lista de espera)' : ''}`);
+      toast('Reservación creada', mensaje || `${r.nombreCliente}: ${r.clase}, ${r.fechaClase} a las ${hora12(horas(r.horaClase).ini)} · Código ${r.codigo}${r.estadoCupo === 'espera' ? ' (lista de espera)' : ''}`);
       void recargar(true);
     } catch (err) { toast('No se pudo reservar', mensajeError(err), 'error'); }
     finally { setGuardando(false); }
@@ -166,8 +223,27 @@ export default function Reservaciones() {
   };
 
   const clasesActivas = clases.filter((c) => c.estatus === 'activo');
-  const abrirNuevo = () => { setNuevo(true); setNCli(null); setNQ(''); setNVisit(''); setNTipo('cliente'); setNCls(clasesActivas[0]?.idClase ?? ''); setNSlot(''); setNErr({}); };
-  const sugeridos = nQ.trim() ? (data?.clientes ?? []).filter((c) => coincideNombre(`${c.nombre} ${c.apellidos}`, nQ)).slice(0, 6) : [];
+  const abrirNuevo = (tipo: TipoReserva = 'cliente', pre: { cli?: ClienteMin | null; host?: ClienteMin | null; cod?: string } = {}) => {
+    setNuevo(true); setNCli(pre.cli ?? null); setNTipo(tipo); setNHost(pre.host ?? null); setNCod(pre.cod ?? ''); setNCodOk(null);
+    setNCls(clasesActivas[0]?.idClase ?? ''); setNSlot(''); setNErr({});
+  };
+  // Viene de Cortesías o de registrar al invitado/cliente en Clientes: abre el formulario ya llenado.
+  useEffect(() => {
+    if (!data || !params.toString()) return;
+    const porId = (id: string | null) => (id ? data.clientes.find((c) => c.idUsuario === id) ?? null : null);
+    const tipo = params.get('tipo') as TipoReserva | null;
+    if (tipo === 'invitado') abrirNuevo('invitado', { host: porId(params.get('anfitrion')), cli: porId(params.get('cliente')) });
+    else if (tipo === 'cortesia' || params.get('cortesia')) abrirNuevo('cortesia', { cli: porId(params.get('cliente')), cod: params.get('codigo') ?? '' });
+    setParams({}, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+  // Registrar a la persona con el formulario completo de Clientes (incluye salud) y volver aquí.
+  const registrarEnClientes = () => {
+    const q = new URLSearchParams({ nuevo: '1', volver: 'reservaciones', tipo: nTipo });
+    if (nTipo === 'invitado' && nHost) q.set('anfitrion', nHost.idUsuario);
+    if (nTipo === 'cortesia' && nCod) q.set('codigo', nCod);
+    navegar(`/clientes?${q.toString()}`);
+  };
   const esRecepcion = yo.rol === 'recepcion';
 
   return (
@@ -189,8 +265,8 @@ export default function Reservaciones() {
           <div className="poltip" role="tooltip"><b>Políticas</b><ul>
             <li><strong>Reagendar:</strong> una sola vez y sin costo.</li>
             <li><strong>Cancelar:</strong> el cliente, hasta 24 h antes de la clase; sin reembolso.</li>
-            <li><strong>Inasistencia:</strong> se registra sola cuando pasa la clase sin asistencia; sin reembolso ni reagendación.</li></ul></div></div>
-        <button className="btn acc" style={{ marginLeft: 'auto' }} onClick={abrirNuevo}><Icon n="mas" w={2.4} />Nueva reservación</button>
+            <li><strong>Inasistencia:</strong> se registra sola cuando pasa la clase sin asistencia; sin reembolso ni opción de reagendar.</li></ul></div></div>
+        <button className="btn acc" style={{ marginLeft: 'auto' }} onClick={() => abrirNuevo()}><Icon n="mas" w={2.4} />Nueva reservación</button>
       </div>
       {error && <ErrorBox mensaje={error} onRetry={recargar} />}
       <table className="rtab">
@@ -209,7 +285,10 @@ export default function Reservaciones() {
                 <td><span className={`pill st-${e}`}>{RST[e]}</span>
                   {r.estadoCupo === 'espera' && e !== 'canc' && <span className="rgtag"><Icon n="reloj" />Lista de espera</span>}
                   {porPagar && <span className="rgtag" style={{ color: 'var(--warn)' }}><Icon n="dinero" />Por pagar {money(r.precio)}</span>}
-                  {r.reagendada && <span className="rgtag"><Icon n="reagendar" />Reagendada</span>}</td>
+                  {r.reagendada && <span className="rgtag"><Icon n="reagendar" />Reagendada</span>}
+                  {r.invitadoPor && <span className="rgtag" style={{ color: 'var(--purple, var(--accent))' }}><Icon n="personaMas" />Invitado de {r.invitadoPor.nombre}</span>}
+                  {r.cortesia && <span className="rgtag" style={{ color: 'var(--accent)' }}><Icon n="regalo" />Cortesía {r.cortesia}</span>}
+                  {r.confirmoCliente && (e === 'pend' || e === 'conf') && <span className="rgtag" style={{ color: 'var(--ok)' }}><Icon n="app" />Confirmó en la app</span>}</td>
                 <td><div className="acts">
                   {porPagar && esRecepcion && r.estadoCupo !== 'espera' && <IB icon="dinero" kind="mv" tip={`Cobrar ${money(r.precio)}`} onClick={() => setCobrar(r)} />}
                   <IB icon="calendario" tip="Reagendar" na={a.rg} onClick={() => { setRg(r); setRgSlot(''); }} />
@@ -243,21 +322,30 @@ export default function Reservaciones() {
 
       <Drawer open={nuevo} onClose={() => setNuevo(false)} onSubmit={crear} title="Nueva reservación" sub="Reserva un lugar a nombre de un cliente."
         footer={<DrawerFooter label="Crear reservación" onSave={crear} onCancel={() => setNuevo(false)} saving={guardando} />}>
-        <div className="lbl">Cliente</div>
+        <div className="lbl">¿Quién asiste?</div>
         <div className="sbox">
-          <div className="seg2" style={{ marginBottom: 14 }}>
-            <button type="button" className={nTipo === 'cliente' ? 'on' : ''} onClick={() => setNTipo('cliente')}>Cliente registrado</button>
-            <button type="button" className={nTipo === 'visitante' ? 'on' : ''} onClick={() => setNTipo('visitante')}>Visitante</button>
+          <div className="seg2" style={{ marginBottom: 14, flexWrap: 'wrap' }}>
+            {([['cliente', 'Cliente'], ['invitado', 'Invitado de socio'], ['cortesia', 'Cortesía']] as [TipoReserva, string][]).map(([k, l]) =>
+              <button type="button" key={k} className={nTipo === k ? 'on' : ''} onClick={() => { setNTipo(k); setNErr({}); }}>{l}</button>)}
           </div>
-          {nTipo === 'cliente' ? (
-            <Field label="Cliente" req last error={nErr.cli}>
-              {nCli ? <div className="nu-pick"><span><b>{nCli.nombre} {nCli.apellidos}</b><small className="mono">{nCli.codigoAcceso}</small></span><button type="button" className="plink" onClick={() => setNCli(null)}>Cambiar</button></div>
-                : <div className="nu-combo"><div className="hadd"><input placeholder="Buscar por nombre y/o apellido" value={nQ} onChange={(e) => setNQ(e.target.value)} /></div>
-                  {sugeridos.length > 0 && <ul className="nu-opts">{sugeridos.map((c) => <li key={c.idUsuario} onMouseDown={(e) => { e.preventDefault(); setNCli(c); setNErr({}); }}>{c.nombre} {c.apellidos}</li>)}</ul>}</div>}
+          {nTipo === 'cliente' && <PickerCliente label="Cliente" clientes={data?.clientes ?? []} valor={nCli} onChange={(c) => { setNCli(c); setNErr({}); }} error={nErr.cli} />}
+          {nTipo === 'invitado' && <>
+            <PickerCliente label="Socio que invita" clientes={data?.clientes ?? []} valor={nHost} onChange={(c) => { setNHost(c); setNErr({}); }} error={nErr.host} />
+            {nHost && <div className={`stbox ${nInv && nInv.disponibles <= 0 ? 'warnb' : ''}`} style={{ margin: '12px 0 14px' }}><span className="sti"><Icon n="personaMas" /></span>
+              <span>{!nInv ? 'Consultando invitaciones…' : nInv.membresias.length === 0
+                ? <><b style={{ color: 'var(--ink)' }}>Su membresía no incluye invitados</b> o no está vigente ese mes.</>
+                : <><b style={{ color: 'var(--ink)' }}>Le quedan {nInv.disponibles} {nInv.disponibles === 1 ? 'invitación' : 'invitaciones'}</b> en {MES_NOMBRE(nInv.mes)}{nInv.membresias.map((m) => ` · ${m.nombre}: ${m.usadas} de ${m.total} usadas`).join('')}. No se acumulan: cada mes se reinician.</>}</span></div>}
+            <div style={{ height: 2 }} />
+            <PickerCliente label="Invitado" clientes={data?.clientes ?? []} valor={nCli} excluir={nHost?.idUsuario} onChange={(c) => { setNCli(c); setNErr({}); }} error={nErr.cli}
+              onRegistrar={registrarEnClientes} registrarTxt="Registrar al invitado" />
+          </>}
+          {nTipo === 'cortesia' && <>
+            <Field label="Código de cortesía" req error={nErr.cod} hint={nCodOk ? <span style={{ color: nCodOk.ok ? 'var(--ok)' : 'var(--bad)' }}>{nCodOk.ok ? '✓ ' : ''}{nCodOk.texto}</span> : 'Una clase sin costo, un solo uso.'}>
+              <input className="mono" placeholder="CT-XXXXXX" maxLength={9} value={nCod} onChange={(e) => { setNCod(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, '')); setNErr({}); }} />
             </Field>
-          ) : (
-            <Field label="Nombre del visitante" req last error={nErr.cli}><input value={nVisit} onChange={(e) => setNVisit(e.target.value)} placeholder="Nombre completo" /></Field>
-          )}
+            <PickerCliente label="Cliente" clientes={data?.clientes ?? []} valor={nCli} onChange={(c) => { setNCli(c); setNErr({}); }} error={nErr.cli}
+              onRegistrar={registrarEnClientes} registrarTxt="Registrar a la persona" />
+          </>}
         </div>
         <div className="lbl">Clase y horario</div>
         <div className={`sbox ${nErr.slot ? '' : ''}`}>
@@ -266,7 +354,9 @@ export default function Reservaciones() {
           <div className={nErr.slot ? 'fld err' : ''}><SlotPicker horarios={data?.horarios ?? []} clase={nCls} valor={nSlot} onChange={(v) => { setNSlot(v); setNErr({ ...nErr, slot: '' }); }} />
             {nErr.slot && <div className="msg" style={{ display: 'block', color: 'var(--bad)', fontSize: 12.5, marginTop: -8, marginBottom: 14 }}>{nErr.slot}</div>}</div>
         </div>
-        <p className="shint">Si el cliente tiene una membresía vigente que cubre la clase, se usa automáticamente. Si no, la clase queda por pagar en recepción.</p>
+        <p className="shint">{nTipo === 'invitado' ? 'El invitado ocupa un lugar en la clase, recibe su propio código y no paga: se descuenta una invitación del mes de la membresía del socio.'
+          : nTipo === 'cortesia' ? 'La cortesía se marca como usada al crear la reservación. La clase no tiene costo y ocupa un lugar.'
+            : 'Si el cliente tiene una membresía vigente que cubre la clase, se usa automáticamente. Si no, la clase queda por pagar en recepción.'}</p>
       </Drawer>
 
       <CobroDrawer mixto open={!!cobrar} onClose={() => setCobrar(null)} titulo="Cobrar clase" sub={cobrar?.codigo} total={cobrar?.precio ?? 0} onCobrar={cobrarReserva}

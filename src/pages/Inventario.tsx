@@ -9,7 +9,7 @@ import { Cargando, Drawer, DrawerFooter, EmptyRow, ErrorBox, EstatusSeg, Field, 
 export interface Producto { idProducto: string; codigo: string; nombre: string; descripcion: string; categoria: string; precio: number; costo: number; stock: number; stockMinimo: number; estatus: 'activo' | 'inactivo' }
 export interface Movimiento { id: string; idProducto: string | null; nombreProducto: string; categoria: string; tipo: 'entrada' | 'salida' | 'merma'; origen: 'movimiento' | 'venta' | 'merma'; cantidad: number; fechaHora: string; motivo: string; precioUnitario: number | null; registro: string }
 
-export const CATEGORIAS = ['Suplementos', 'Accesorios', 'Ropa', 'Equipamiento'];
+export const CATEGORIAS = ['Suplementos', 'Accesorios', 'Ropa', 'Equipamiento', 'Bebidas', 'Otro'];
 export const tipoMov = (m: Movimiento): 'in' | 'sale' | 'loss' => (m.tipo === 'entrada' ? 'in' : m.tipo === 'merma' ? 'loss' : 'sale');
 const MOTIVOS_MERMA: Record<string, string> = { damaged: 'Producto dañado', expired: 'Producto caducado', broken: 'Producto roto', 'internal-use': 'Uso interno', 'inventory-error': 'Error de inventario', lost: 'Extravío', other: 'Otro' };
 export const conceptoMov = (m: Movimiento) => {
@@ -69,7 +69,7 @@ export function MovimientoDrawer({ open, onClose, productos, idInicial, onHecho 
       <div className="lbl">Tipo de movimiento</div>
       <div className="sbox">
         <div className="mtypes">
-          {([['in', '↑', 'Entrada', 'Compra a proveedor o devolución'], ['sale', '↓', 'Venta', 'Salida por venta en punto de venta'], ['loss', '↓', 'Merma o ajuste', 'Producto dañado, caducado o conteo']] as const).map(([k, a, b, s]) => (
+          {([['in', '↑', 'Entrada', 'Compra a proveedor o devolución'], ['loss', '↓', 'Merma o ajuste', 'Producto dañado, caducado o conteo']] as const).map(([k, a, b, s]) => (
             <button type="button" key={k} className={tipo === k ? 'on' : ''} onClick={() => { setTipo(k); setErrs({}); }}><span className={`mti ${k}`}>{a}</span><b>{b}</b><small>{s}</small></button>))}
         </div>
         <div style={{ height: 14 }} />

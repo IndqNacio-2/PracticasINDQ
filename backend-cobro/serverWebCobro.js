@@ -37,6 +37,7 @@ const normalizarDocumentos = (valor) => {
 };
 const { accesoClientes, accesoReservasCobros } = require('./permisosPersonal');
 const membresiasService = require('./membresiasService');
+const cortesias = require('./cortesiasService');
 
 const app = express();
 
@@ -66,6 +67,7 @@ pool.on('error', (error) => {
 });
 
 membresiasService.registrarRutas(app, pool, ADMIN_API);
+cortesias.registrarRutas(app, pool);
 
 // Bitacora de consultas: imprime cada SQL con la hora que llega a PostgreSQL,
 // para que la terminal del backend muestre los SELECT, INSERT, UPDATE y
@@ -101,7 +103,14 @@ const COLUMNAS_RESERVA = `id, cliente AS client, tipo AS type, clase AS class,
   hora AS time, estado AS status, precio::float8 AS price, fecha,
   horario_id AS "horarioId", estado_cupo AS "capacityStatus", codigo, origen,
   reagendada, fecha_original AS "fechaOriginal", hora_original AS "horaOriginal",
-  creado_en AS "creadoEn"`;
+  creado_en AS "creadoEn", confirmada_cliente_en AS "confirmadaClienteEn",
+  invitado_por AS "invitadoPor", invitacion_compra_id AS "invitacionCompraId",
+  (SELECT a.nombre FROM webcobro.clientes a WHERE a.id = invitado_por) AS "invitadoPorNombre",
+  cortesia_id AS "cortesiaId", (SELECT ct.codigo FROM webcobro.cortesias ct WHERE ct.id = cortesia_id) AS "cortesiaCodigo"`;
+
+// Confirmación del cliente desde la app: se abre 24 h antes y se cierra 10 min antes de la clase.
+const CONFIRMAR_DESDE_HORAS = 24;
+const CONFIRMAR_HASTA_MIN = 10;
 
 const dosDigitos = (n) => String(n).padStart(2, '0');
 
@@ -157,10 +166,27 @@ const reglasDeReserva = (r, ahora = new Date()) => {
     motivoNoReagendar = 'La clase ya comenzó, ya no se puede reagendar.';
   }
 
+  // El cliente confirma desde la app que sí va a asistir.
+  let motivoNoConfirmar = motivoEstado;
+  const confirmableDesde = inicio ? new Date(inicio.getTime() - CONFIRMAR_DESDE_HORAS * 3600 * 1000) : null;
+  const confirmableHasta = inicio ? new Date(inicio.getTime() - CONFIRMAR_HASTA_MIN * 60 * 1000) : null;
+  if (!motivoNoConfirmar && r.confirmadaClienteEn) motivoNoConfirmar = 'Ya confirmaste tu asistencia a esta clase.';
+  if (!motivoNoConfirmar && r.capacityStatus === 'espera') motivoNoConfirmar = 'Sigues en lista de espera: podrás confirmar cuando se libere un lugar.';
+  if (!motivoNoConfirmar && !inicio) motivoNoConfirmar = 'La reservación no tiene fecha de clase.';
+  if (!motivoNoConfirmar && ahora.getTime() < confirmableDesde.getTime()) {
+    motivoNoConfirmar = `Podrás confirmar tu asistencia ${CONFIRMAR_DESDE_HORAS} horas antes de la clase.`;
+  }
+  if (!motivoNoConfirmar && ahora.getTime() > confirmableHasta.getTime()) {
+    motivoNoConfirmar = `La confirmación cierra ${CONFIRMAR_HASTA_MIN} minutos antes de la clase.`;
+  }
+
   return {
     motivoNoCancelar,
     motivoNoReagendar,
+    motivoNoConfirmar,
     cancelableHasta: cancelableHasta ? cancelableHasta.toISOString() : null,
+    confirmableDesde: confirmableDesde ? confirmableDesde.toISOString() : null,
+    confirmableHasta: confirmableHasta ? confirmableHasta.toISOString() : null,
   };
 };
 
@@ -175,6 +201,11 @@ const decorarReserva = (r) => {
     motivoNoCancelar: reglas.motivoNoCancelar,
     motivoNoReagendar: reglas.motivoNoReagendar,
     cancelableHasta: reglas.cancelableHasta,
+    asistenciaConfirmadaCliente: Boolean(r.confirmadaClienteEn),
+    puedeConfirmar: !reglas.motivoNoConfirmar,
+    motivoNoConfirmar: reglas.motivoNoConfirmar,
+    confirmableDesde: reglas.confirmableDesde,
+    confirmableHasta: reglas.confirmableHasta,
   };
 };
 
@@ -293,15 +324,36 @@ const crearReserva = async (req, res) => {
   if (origen !== 'recepcion' && origen !== 'app') {
     return res.status(400).json({ error: "El origen debe ser 'recepcion' o 'app'." });
   }
+  // Opcionales: invitadoPor (id del socio que invita con su membresía) o cortesia (CT-XXXXXX).
+  // En ambos casos la reservación es de un cliente registrado y no tiene costo.
+  const invitadoPor = req.body?.invitadoPor === undefined || req.body?.invitadoPor === null ? null : Number(req.body.invitadoPor);
+  const codigoCortesia = req.body?.cortesia === undefined || req.body?.cortesia === null || req.body?.cortesia === ''
+    ? null : cortesias.normalizarCodigo(req.body.cortesia);
+  if (invitadoPor !== null && (!Number.isSafeInteger(invitadoPor) || invitadoPor <= 0)) {
+    return res.status(400).json({ error: 'El socio que invita no es válido.' });
+  }
+  if (req.body?.cortesia && !codigoCortesia) {
+    return res.status(400).json({ error: 'El código de cortesía debe tener el formato CT-XXXXXX.' });
+  }
+  if ((invitadoPor !== null || codigoCortesia) && type !== 'cliente') {
+    return res.status(400).json({ error: 'Los invitados y las cortesías se registran como clientes: primero da de alta a la persona.' });
+  }
+  if (invitadoPor !== null && codigoCortesia) {
+    return res.status(400).json({ error: 'Usa una invitación o una cortesía, no las dos.' });
+  }
+  if (invitadoPor !== null && invitadoPor === Number(clienteId)) {
+    return res.status(400).json({ error: 'El socio no puede invitarse a sí mismo.' });
+  }
 
   //validacion 1 el nombre del cliente es obligatorio
   if (typeof client !== 'string' || client.trim().length < 3) {
     return res.status(400).json({ error: 'El nombre del cliente es obligatorio.' });
   }
 
-  //validacion 2 el tipo debe ser socio registrado o visitante
-  if (type !== 'cliente' && type !== 'visitante') {
-    return res.status(400).json({ error: 'El tipo debe ser cliente o visitante.' });
+  //validacion 2 solo los clientes registrados pueden reservar. Las reservas de
+  //visitante anteriores se conservan en el historial, pero ya no se crean nuevas.
+  if (type !== 'cliente') {
+    return res.status(400).json({ error: 'Solo los clientes registrados pueden reservar. Registra primero a la persona en Clientes.' });
   }
 
   //validacion 3 el nombre de la clase es obligatorio. Ya NO se valida contra
@@ -500,11 +552,45 @@ const crearReserva = async (req, res) => {
     }
 
     const estadoCupo = cupoLleno ? 'espera' : 'confirmada';
-    const cobertura = type === 'cliente'
+
+    // Invitado: gasta una invitación del mes de la membresía del anfitrión (no sus entradas).
+    let invitacion = null;
+    if (invitadoPor !== null) {
+      const anfitrion = (await conexion.query(
+        `SELECT nombre, activo, COALESCE((to_jsonb(clientes)->'bloqueo_app'->>'activo')::boolean, FALSE) AS bloqueado
+           FROM webcobro.clientes WHERE id = $1 FOR SHARE`, [invitadoPor])).rows[0];
+      if (!anfitrion || !anfitrion.activo) {
+        await conexion.query('ROLLBACK');
+        return res.status(409).json({ error: 'El socio que invita no existe o está inactivo.' });
+      }
+      if (origen === 'app' && anfitrion.bloqueado) {
+        await conexion.query('ROLLBACK');
+        return res.status(403).json({ error: 'No asististe a una clase reservada y no la cancelaste. Acude a recepción para que validen tu cuenta y puedas volver a reservar desde la app.' });
+      }
+      invitacion = await membresiasService.buscarInvitacion(conexion, invitadoPor, claseReal.idClase, fecha);
+      if (!invitacion) {
+        await conexion.query('ROLLBACK');
+        return res.status(409).json({ error: `${anfitrion.nombre} no tiene invitaciones disponibles para esta clase en ese mes. Su membresía debe permitir invitados, estar vigente ese día e incluir la clase.` });
+      }
+    }
+
+    // Cortesía: una clase gratis, un solo uso y con vigencia.
+    let cortesia = null;
+    if (codigoCortesia) {
+      cortesia = (await conexion.query(`SELECT id, codigo, estado, to_char(vigente_desde, 'YYYY-MM-DD') AS desde,
+          to_char(vigente_hasta, 'YYYY-MM-DD') AS hasta FROM webcobro.cortesias WHERE codigo = $1 FOR UPDATE`, [codigoCortesia])).rows[0] ?? null;
+      const motivo = cortesias.motivoNoUsable(cortesia, marcaLocal(new Date()).slice(0, 10), fecha);
+      if (motivo) {
+        await conexion.query('ROLLBACK');
+        return res.status(409).json({ error: motivo });
+      }
+    }
+
+    const cobertura = type === 'cliente' && !invitacion && !cortesia
       ? await membresiasService.buscarCobertura(conexion, clienteId, claseReal.idClase, fecha) : null;
-    if (cobertura) precioFinal = 0;
+    if (cobertura || invitacion || cortesia) precioFinal = 0;
     // Código de reserva que el cliente presenta en recepción para pagar.
-    const codigo = await generarCodigoReserva(conexion, Boolean(cobertura));
+    const codigo = await generarCodigoReserva(conexion, Boolean(cobertura || invitacion || cortesia));
     let nueva = (await conexion.query(
       `INSERT INTO webcobro.reservas
          (cliente, tipo, clase, hora, estado, precio, fecha, horario_id, estado_cupo, codigo, origen, cliente_id, hora_fin)
@@ -518,12 +604,27 @@ const crearReserva = async (req, res) => {
         SET membresia_compra_id = $2, clase_id = $3, estado_pago = 'pagado', estado = 'pagado'
         WHERE id = $1 RETURNING ${COLUMNAS_RESERVA}`, [nueva.id, cobertura.id, claseReal.idClase])).rows[0];
     }
+    if (invitacion) {
+      nueva = (await conexion.query(`UPDATE webcobro.reservas
+        SET invitado_por = $2, invitacion_compra_id = $3, clase_id = $4, estado_pago = 'pagado', estado = 'pagado'
+        WHERE id = $1 RETURNING ${COLUMNAS_RESERVA}`, [nueva.id, invitadoPor, invitacion.compra.id, claseReal.idClase])).rows[0];
+    }
+    if (cortesia) {
+      await conexion.query(`UPDATE webcobro.cortesias SET estado = 'usada', reserva_id = $2, cliente_id = $3, usada_en = NOW()
+        WHERE id = $1`, [cortesia.id, nueva.id, clienteId]);
+      nueva = (await conexion.query(`UPDATE webcobro.reservas
+        SET cortesia_id = $2, clase_id = $3, estado_pago = 'pagado', estado = 'pagado'
+        WHERE id = $1 RETURNING ${COLUMNAS_RESERVA}`, [nueva.id, cortesia.id, claseReal.idClase])).rows[0];
+    }
 
     await conexion.query('COMMIT');
+    const detalle = invitacion
+      ? ` Invitación de ${nueva.invitadoPorNombre}: le quedan ${invitacion.disponibles - 1} este mes.`
+      : cortesia ? ` Cortesía ${cortesia.codigo} aplicada: la clase no tiene costo.` : '';
     res.status(201).json({
-      mensaje: estadoCupo === 'espera'
+      mensaje: (estadoCupo === 'espera'
         ? `Sesión llena: cliente agregado a la lista de espera. Código: ${codigo}.`
-        : `Reservación confirmada. Código: ${codigo}.`,
+        : `Reservación confirmada. Código: ${codigo}.`) + detalle,
       reservacion: decorarReserva(nueva),
     });
   } catch (error) {
@@ -1030,6 +1131,21 @@ app.patch('/api/clientes/:id', async (req, res) => {
  * Castigo por inasistencia: recepción o el administrador validan al cliente y vuelve a poder
  * reservar desde la app. Se conserva quién lo levantó y cuándo.
  */
+// Invitaciones del mes que le quedan a un socio (para reservar a un invitado desde recepción).
+app.get('/api/clientes/:id/invitaciones', async (req, res) => {
+  const id = Number(req.params.id);
+  const fecha = req.query.fecha === undefined ? marcaLocal(new Date()).slice(0, 10) : String(req.query.fecha);
+  if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ error: 'Cliente inválido.' });
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return res.status(400).json({ error: 'Fecha inválida: usa AAAA-MM-DD.' });
+  try {
+    const membresias = await membresiasService.resumenInvitaciones(pool, id, fecha);
+    res.json({ mes: fecha.slice(0, 7), disponibles: membresias.reduce((a, m) => a + m.disponibles, 0), membresias });
+  } catch (error) {
+    console.error('No se pudieron consultar las invitaciones:', error);
+    res.status(500).json({ error: 'No se pudieron consultar las invitaciones.' });
+  }
+});
+
 app.patch('/api/clientes/:id/desbloquear-app', async (req, res) => {
   if (!['administrador', 'recepcion'].includes(req.personal.rol)) {
     return res.status(403).json({ error: 'Solo recepción o el administrador pueden levantar el bloqueo.' });
@@ -1413,6 +1529,29 @@ app.locals.reservasMovil = {
     if (!await reservaDelCliente(clienteId, id)) return NO_ENCONTRADA;
     return ejecutar(reagendarReserva, { params: { id: String(id) }, body: { horarioId: horario.idHorario, fecha: horario.fecha } });
   },
+  // Reserva para un invitado (cliente ya registrado) con una invitación de la membresía del anfitrión.
+  invitar: (anfitrionId, invitado, horario) => ejecutar(crearReserva, { body: {
+    client: invitado.nombre, type: 'cliente', clienteId: invitado.id, origen: 'app', invitadoPor: anfitrionId,
+    class: horario.nombreClase, time: horario.horaInicio, fecha: horario.fecha, horarioId: horario.idHorario,
+  } }),
+  invitaciones: (clienteId, fecha) => membresiasService.resumenInvitaciones(pool, clienteId, fecha),
+  // El cliente confirma que sí va a asistir (24 h antes y hasta 10 min antes de la clase).
+  async confirmar(clienteId, id) {
+    const conexion = await pool.connect();
+    try {
+      await conexion.query('BEGIN');
+      const r = Number.isSafeInteger(id) && id > 0 ? (await conexion.query(
+        `SELECT ${COLUMNAS_RESERVA} FROM webcobro.reservas WHERE id = $1 AND cliente_id = $2 FOR UPDATE`, [id, clienteId])).rows[0] : null;
+      if (!r) { await conexion.query('ROLLBACK'); return NO_ENCONTRADA; }
+      const { motivoNoConfirmar } = reglasDeReserva(r);
+      if (motivoNoConfirmar) { await conexion.query('ROLLBACK'); return { status: 409, body: { error: motivoNoConfirmar } }; }
+      const actualizada = (await conexion.query(`UPDATE webcobro.reservas SET confirmada_cliente_en = NOW()
+        WHERE id = $1 RETURNING ${COLUMNAS_RESERVA}`, [id])).rows[0];
+      await conexion.query('COMMIT');
+      return { status: 200, body: { mensaje: 'Asistencia confirmada. ¡Te esperamos!', reservacion: decorarReserva(actualizada) } };
+    } catch (error) { await conexion.query('ROLLBACK'); throw error; }
+    finally { conexion.release(); }
+  },
 };
 
 app.get('/api/checador/acceso', accesoChecador, (_req, res) => res.json({ autorizado: true }));
@@ -1462,6 +1601,13 @@ const aplicarEsquema = async () => {
   await consultaOriginal(fs.readFileSync(path.join(__dirname, 'db', 'recepcion-app.sql'), 'utf8'));
   columnaDocumentos = null; // La columna documentos_menor ya existe: se vuelve a consultar.
   columnaBloqueo = true;
+  // Corte a ciegas, gastos, cortesías, invitados y confirmación del cliente. Va aparte: si fallara,
+  // el resto de Cobro sigue funcionando y se avisa en consola.
+  try {
+    await consultaOriginal(fs.readFileSync(path.join(__dirname, 'db', 'caja-invitaciones.sql'), 'utf8'));
+  } catch (error) {
+    console.error('No se pudo aplicar db/caja-invitaciones.sql:', error.message);
+  }
 };
 
 // Revisa cada minuto las clases que ya pasaron para marcar inasistencias,

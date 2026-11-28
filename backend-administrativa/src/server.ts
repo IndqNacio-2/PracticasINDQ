@@ -21,6 +21,7 @@ import { accesoProgramacion } from './middleware/programacion';
 import { connectDB } from './lib/mongo';
 import { pool } from './lib/post';
 import { crearRutasClientesMovil } from './routes/clientes-movil.routes';
+import { crearRutasCortes, crearRutasMovimientosCaja } from './routes/caja.routes';
 import { iniciarMantenimientoHorizonte } from './services/mantener-horizonte-sesiones';
 
 if (!process.env.JWT_SECRET) {
@@ -61,6 +62,9 @@ app.use('/api/lesiones', lesionesRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 // Avisos para la app móvil: solo el administrador los envía.
 app.use('/api/avisos', requireAuth, requireRole('administrador'), crearRutasAvisos(pool));
+// Caja de recepción y de punto de venta: corte a ciegas, gastos y otros ingresos.
+app.use('/api/cortes', crearRutasCortes(pool));
+app.use('/api/caja', crearRutasMovimientosCaja(pool));
 
 // Exporta la app para que el gateway unificado pueda montarla bajo su prefijo
 // (/admin) en un solo puerto. Con GATEWAY_MODE no abre su propio puerto y un

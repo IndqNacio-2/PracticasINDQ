@@ -15,9 +15,10 @@ export const MODULO_INFO: Record<Modulo, { label: string; icon: IconName; titulo
   clases: { label: 'Clases y horarios', icon: 'clases' },
   membresias: { label: 'Membresías', icon: 'membresias' },
   reservaciones: { label: 'Reservaciones', icon: 'reservaciones' },
+  cortesias: { label: 'Cortesías', icon: 'regalo' },
   inventario: { label: 'Inventario', icon: 'inventario' },
   movimientos: { label: 'Movimientos', icon: 'movimientos' },
-  merma: { label: 'Merma', icon: 'merma' },
+  gastos: { label: 'Gastos e ingresos', icon: 'cambios' },
   corte: { label: 'Corte de caja', icon: 'corte' },
   reportes: { label: 'Reportes', icon: 'reportes' },
   checador: { label: 'Checador', icon: 'checador' },
@@ -113,7 +114,6 @@ export function AppShell({ modulo, children }: { modulo: Modulo; children: React
             </nav>
             <div className="foot">
               <div className="me"><i>{ini}</i><div><b>{nombre}</b><small>{ROL_NOMBRE[usuario.rol]}</small></div></div>
-              <button className="out nu-pw" onClick={() => setCambiarPw(true)}><Icon n="candado" />Cambiar contraseña</button>
               <button className="out" onClick={salir}><Icon n="salir" />Cerrar sesión</button>
             </div>
           </aside>

@@ -6,6 +6,7 @@ import { Usuario } from '../models/Usuarios/usuarios';
 import { BASE, Enfermedad, Lesion, prepararCatalogo } from '../models/Salud/catalogo';
 import { asyncHandler } from '../lib/asynchandler';
 import { apartados, buscarCobertura, saldo } from '../lib/membresias-compartidas';
+import { normalizarCliente } from '../lib/cliente-compartido';
 
 /*
  * Rutas de la app de clientes que antes vivían en movilClientes/backendMovil (MongoDB).
@@ -23,6 +24,9 @@ interface ReservasCobro {
     crear(cliente: { id: number; nombre: string }, horario: { idHorario: string; nombreClase: string; horaInicio: string; fecha: string }): Promise<Resultado>;
     cancelar(clienteId: number, id: number): Promise<Resultado>;
     reagendar(clienteId: number, id: number, horario: { idHorario: string; fecha: string }): Promise<Resultado>;
+    confirmar(clienteId: number, id: number): Promise<Resultado>;
+    invitar(anfitrionId: number, invitado: { id: number; nombre: string }, horario: { idHorario: string; nombreClase: string; horaInicio: string; fecha: string }): Promise<Resultado>;
+    invitaciones(clienteId: number, fecha: string): Promise<{ idCompra: string; nombre: string; mes: string; clasesIds: string[]; total: number; usadas: number; disponibles: number }[]>;
 }
 
 const fallo = (status: number, message: string) => Object.assign(new Error(message), { status });
@@ -86,8 +90,16 @@ export function itemReserva(r: any, entrenador = '', ahora = new Date()) {
         confirmacion: r.status === 'asistido' ? 'confirmada' : r.status === 'cancelado' ? 'cancelada' : 'pendiente',
         estadoCupo: r.capacityStatus, // confirmada | espera (lista de espera)
         reagendada: !!r.reagendada,
+        // El cliente confirmó desde la app que sí va a asistir (24 h antes y hasta 10 min antes).
+        asistenciaConfirmadaCliente: !!r.asistenciaConfirmadaCliente,
+        puedeConfirmar: !!r.puedeConfirmar,
+        motivoNoConfirmar: r.motivoNoConfirmar ?? null,
+        confirmableDesde: r.confirmableDesde ?? null,
+        confirmableHasta: r.confirmableHasta ?? null,
+        invitadoPor: r.invitadoPor ? { idCliente: String(r.invitadoPor), nombre: r.invitadoPorNombre ?? '' } : null,
+        cortesia: r.cortesiaCodigo ?? null,
         pago: {
-            tipo: r.membresiaCompraId ? 'paquete' : 'recepcion',
+            tipo: r.invitacionCompraId ? 'invitacion' : r.cortesiaId ? 'cortesia' : r.membresiaCompraId ? 'paquete' : 'recepcion',
             monto: Number(r.price ?? 0),
             estado: r.paymentStatus === 'pagado' ? 'pagado' : 'pendiente',
         },
@@ -282,6 +294,49 @@ export function crearReservasMovil(pool: Pool) {
         const r = await cobro(req).reagendar(clienteId(res), id, horario);
         if (r.status >= 400) return responderError(res, r);
         res.json({ ...await item(r.body.reservacion), mensaje: r.body.mensaje });
+    }));
+
+    // POST /reservaciones/:id/confirmar-asistencia — el cliente confirma que sí va a asistir.
+    // Se puede desde 24 h antes y hasta 10 min antes de la clase, con lugar confirmado (no en lista de espera).
+    router.post('/reservaciones/:id/confirmar-asistencia', asyncHandler(async (req, res) => {
+        const r = await cobro(req).confirmar(clienteId(res), idReserva(req.params.id));
+        if (r.status >= 400) return responderError(res, r);
+        res.json({ ...await item(r.body.reservacion), mensaje: r.body.mensaje });
+    }));
+
+    // GET /invitaciones?fecha=AAAA-MM-DD — invitaciones del mes por cada membresía vigente que las incluye.
+    router.get('/invitaciones', asyncHandler(async (req, res) => {
+        const fecha = req.query.fecha === undefined ? fechaLocal() : String(req.query.fecha);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) throw fallo(400, 'Fecha inválida: usa AAAA-MM-DD.');
+        const membresias = await cobro(req).invitaciones(clienteId(res), fecha);
+        res.json({ mes: fecha.slice(0, 7), disponibles: membresias.reduce((a, m) => a + m.disponibles, 0), membresias });
+    }));
+
+    /*
+     * POST /reservaciones/invitado { idHorario, invitado: { nombre, apellidos, correo, telefono, enfermedades, lesiones } }
+     * El socio reserva un lugar para un invitado con una invitación de su membresía. El invitado se registra
+     * como cliente con los mismos datos que el registro de la app (incluye salud); si su correo ya existe,
+     * se usa ese cliente. La reservación queda a nombre del invitado, sin costo, con su propio código.
+     */
+    router.post('/reservaciones/invitado', asyncHandler(async (req, res) => {
+        const anfitrion = clienteId(res);
+        const horario = await horarioReservable(req.body?.idHorario);
+        let datos: Record<string, any>;
+        try { datos = normalizarCliente(req.body?.invitado ?? null); }
+        catch (e) { throw fallo(400, `Datos del invitado: ${(e as Error).message}`); }
+        if (datos.correo === String(res.locals.cliente.correo ?? '').trim().toLowerCase()) throw fallo(400, 'El invitado debe ser otra persona: usa su propio correo.');
+        // Antes de registrar a nadie: ¿al socio le queda alguna invitación ese mes?
+        const disponibles = (await cobro(req).invitaciones(anfitrion, horario.fecha)).filter((m) => m.disponibles > 0);
+        if (!disponibles.length) throw fallo(409, 'No tienes invitaciones disponibles en ese mes. Tu membresía debe permitir invitados y estar vigente ese día.');
+        const existente = (await pool.query(`SELECT id, nombre, activo FROM webcobro.clientes WHERE LOWER(BTRIM(correo)) = $1`, [datos.correo])).rows[0];
+        if (existente && !existente.activo) throw fallo(409, 'Ese correo pertenece a un cliente inactivo. Pide al invitado que acuda a recepción.');
+        if (existente && Number(existente.id) === anfitrion) throw fallo(400, 'El invitado debe ser otra persona.');
+        const invitado = existente ?? (await pool.query(`INSERT INTO webcobro.clientes (nombre, correo, telefono, membresia, enfermedades, lesiones, origen_registro)
+            VALUES ($1, $2, $3, 'Sin membresía', $4::text[], $5::text[], 'app') RETURNING id, nombre`,
+        [datos.nombre, datos.correo, datos.telefono ?? '', datos.enfermedades ?? [], datos.lesiones ?? []])).rows[0];
+        const r = await cobro(req).invitar(anfitrion, { id: Number(invitado.id), nombre: String(invitado.nombre) }, horario);
+        if (r.status >= 400) return responderError(res, r);
+        res.status(201).json({ ...await item(r.body.reservacion), mensaje: r.body.mensaje, invitadoRegistrado: !existente });
     }));
 
     // POST /membresias/:id/cancelar — cancela una membresía apartada (AP-XXXXX) que aún no se paga.

@@ -66,9 +66,10 @@ export default function VentaPage() {
   return (
     <>
       <Kpis items={[
-        { label: 'Ventas de hoy', value: money(hoyV.reduce((a, v) => a + v.total, 0)), tono: 'accent', icon: 'venta' },
+        // Sin importes vendidos: el corte de caja del punto de venta es a ciegas.
         { label: 'Tickets de hoy', value: hoyV.length, tono: 'blue', icon: 'imprimir' },
-        { label: 'Pendientes de corte', value: (data?.ventas ?? []).filter((v) => !v.cashClosingId).length, tono: 'purple', icon: 'corte' },
+        { label: 'Piezas vendidas hoy', value: hoyV.reduce((a, v) => a + v.items.reduce((b, i) => b + i.qty, 0), 0), tono: 'accent', icon: 'venta' },
+        { label: 'Agotados', value: P.filter((p) => p.stock <= 0).length, tono: 'bad', icon: 'off' },
         { label: 'Productos a la venta', value: P.length, tono: 'ok', icon: 'inventario' },
         { label: 'Con stock bajo o agotado', value: P.filter((p) => p.stock <= p.minimumStock).length, tono: 'warn', icon: 'alerta' },
       ]} />

@@ -59,7 +59,7 @@ export default function Checador() {
         <small>{dia.charAt(0).toUpperCase() + dia.slice(1)} {ahora.getDate()} de {MES_LARGO[ahora.getMonth()]} de {ahora.getFullYear()}</small>
       </div>
       <form className="nu-codebar nu-codebig" onSubmit={buscar}>
-        <input ref={input} className="mono" value={codigo} onChange={(e) => setCodigo(e.target.value.toUpperCase())} placeholder="Escribe tu código (CLI001 o EMP-101)" aria-label="Código de acceso" autoComplete="off" />
+        <input ref={input} className="mono" value={codigo} onChange={(e) => setCodigo(e.target.value.toUpperCase())} placeholder="Escribe tu código (EMP-101)" aria-label="Código de acceso" autoComplete="off" />
         <button className="btn acc" disabled={cargando || !codigo.trim()}>{cargando ? <span className="nu-spin" /> : <Icon n="entrar" />}Continuar</button>
       </form>
       {msg && (
@@ -69,7 +69,7 @@ export default function Checador() {
         <div className="dc nu-chkp">
           <div className="rsum" style={{ paddingTop: 0 }}>
             <Avatar texto={iniciales(persona.nombre)} size={52} />
-            <div><b style={{ fontSize: 19 }}>{persona.nombre}</b><small>{persona.tipo === 'empleado' ? `Empleado · ${persona.rol ?? ''}` : 'Cliente'} · <span className="rcode">{persona.codigo}</span></small></div>
+            <div><b style={{ fontSize: 19 }}>{persona.nombre}</b><small>{persona.tipo === 'empleado' ? `Empleado · ${persona.rol ?? ''}` : 'Cliente'}</small></div>
           </div>
           <button className="btn acc wide" style={{ marginTop: 18 }} disabled={cargando} onClick={marcar}><Icon n={persona.siguienteTipo === 'entrada' ? 'entrar' : 'salir'} />Registrar {persona.siguienteTipo}</button>
           {historial.length > 0 && (

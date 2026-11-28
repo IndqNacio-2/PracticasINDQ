@@ -57,7 +57,7 @@ async function ejecutar(fn) {
   finally { await new Promise(resolve => server.close(resolve)); }
 }
 test('todas las consultas móviles exigen sesión de cliente', () => ejecutar(async ({ get, calls }) => {
-  for (const route of ['/clases', '/horarios', '/membresias', '/membresias/mis-compras', '/reservaciones']) {
+  for (const route of ['/clases', '/horarios', '/membresias', '/membresias/mis-compras', '/reservaciones', '/invitaciones', '/notificaciones']) {
     const r = await get(route, ''); assert.equal(r.status, 401); assert.equal(r.headers.get('cache-control'), 'no-store');
   }
   assert.equal(calls.length, 0);

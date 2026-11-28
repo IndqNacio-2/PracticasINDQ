@@ -58,22 +58,25 @@ export function usuarioGuardado(): Usuario | null {
    Movimientos         → administrador, vendedor
    Usuarios            → administrador
    Clases y horarios   → administrador, recepción
-   Membresías          → administrador, recepción (recepción vende membresías en el front desk)
+   Membresías          → administrador, recepción (catálogo y compras; se venden en Recepción o se apartan en la app)
    Reservaciones       → administrador, recepción
    Reportes            → administrador
    Recepción           → recepción
    Venta               → vendedor
    Merma               → administrador, vendedor
-   Corte de caja       → administrador, vendedor
+   Cortesías           → administrador (emite y cancela), recepción (consulta y las usa al reservar)
+   Gastos e ingresos   → administrador, recepción y vendedor (cada uno en la caja de su área)
+   Corte de caja       → recepción y vendedor lo hacen a ciegas en su caja; el administrador ve los reportes
    Checador            → solo el usuario de tipo checador (no aparece en ningún menú) */
 export type Modulo =
   | 'dashboard' | 'recepcion' | 'venta' | 'usuarios' | 'clientes' | 'clases' | 'membresias'
-  | 'reservaciones' | 'inventario' | 'movimientos' | 'merma' | 'corte' | 'reportes' | 'checador';
+  | 'reservaciones' | 'cortesias' | 'inventario' | 'movimientos' | 'merma' | 'gastos' | 'corte' | 'reportes' | 'checador';
 
 export const MODULOS_POR_ROL: Record<Rol, Modulo[]> = {
-  administrador: ['dashboard', 'usuarios', 'clientes', 'clases', 'membresias', 'reservaciones', 'inventario', 'movimientos', 'merma', 'corte', 'reportes'],
-  recepcion: ['recepcion', 'clientes', 'clases', 'membresias', 'reservaciones', 'inventario'],
-  vendedor: ['venta', 'clientes', 'inventario', 'movimientos', 'merma', 'corte'],
+  administrador: ['dashboard', 'usuarios', 'clientes', 'clases', 'membresias', 'reservaciones', 'cortesias', 'inventario', 'movimientos', 'gastos', 'corte', 'reportes'],
+  // Recepción y punto de venta tienen cada uno su caja: gastos/ingresos y corte a ciegas de su área.
+  recepcion: ['recepcion', 'clientes', 'clases', 'membresias', 'reservaciones', 'cortesias', 'inventario', 'gastos', 'corte'],
+  vendedor: ['venta', 'clientes', 'inventario', 'movimientos', 'merma', 'gastos', 'corte'],
   checador: ['checador'],
   entrenador: [],
 };

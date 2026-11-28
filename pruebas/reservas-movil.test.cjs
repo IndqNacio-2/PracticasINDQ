@@ -51,10 +51,20 @@ async function conServidor(fn, { conGateway = true } = {}) {
         : { status: 201, body: { mensaje: 'Reservación confirmada. Código: NU-12345.', reservacion: reservaCobro() } }; },
     async cancelar(id, r) { llamadas.push(['cancelar', id, r]); return { status: 200, body: { mensaje: 'Reservación cancelada.', reservacion: reservaCobro({ status: 'cancelado' }) } }; },
     async reagendar(id, r, h) { llamadas.push(['reagendar', id, r, h]); return { status: 200, body: { mensaje: 'Reagendada.', reservacion: reservaCobro({ horarioId: H2, fecha: fecha(2), reagendada: true }) } }; },
+    async confirmar(id, r) { llamadas.push(['confirmar', id, r]);
+      return r === 41 ? { status: 200, body: { mensaje: 'Asistencia confirmada.', reservacion: reservaCobro({ confirmadaClienteEn: new Date().toISOString(), asistenciaConfirmadaCliente: true }) } }
+        : { status: 409, body: { error: 'La confirmación cierra 10 minutos antes de la clase.' } }; },
+    async invitaciones(id, f) { llamadas.push(['invitaciones', id, f]); return id === 8 ? [] : [{ idCompra: '5', nombre: 'Club', mes: f.slice(0, 7), clasesIds: ['c1'], total: 2, usadas: 1, disponibles: 1 }]; },
+    async invitar(anfitrion, invitado, horario) { llamadas.push(['invitar', anfitrion, invitado, horario]);
+      return { status: 201, body: { mensaje: 'Reservación confirmada. Invitación de Ana López: le quedan 0 este mes.', reservacion: reservaCobro({ id: 42, invitadoPor: 7, invitadoPorNombre: 'Ana López', invitacionCompraId: 5, price: 0, paymentStatus: 'pagado' }) } }; },
   };
   const consultas = [];
   const pool = {
-    async query(sql, args) { consultas.push({ sql, args }); return { rows: [] }; },
+    async query(sql, args) {
+      consultas.push({ sql, args });
+      if (/INSERT INTO webcobro.clientes/.test(sql)) return { rows: [{ id: 55, nombre: args[0] }] };
+      return { rows: [] };
+    },
     async connect() { return { query: async (sql) => { consultas.push({ sql }); return { rows: [] }; }, release() {} }; },
   };
   const apartadosCancelados = [];
@@ -66,6 +76,7 @@ async function conServidor(fn, { conGateway = true } = {}) {
     '../models/Usuarios/usuarios': { Usuario: modelo([{ _id: 'e1' }]) },
     '../models/Salud/catalogo': { BASE: { enfermedades: [], lesiones: [] }, Enfermedad: modelo([{ _id: 'x', nombre: 'Asma' }]), Lesion: modelo([]), prepararCatalogo: async () => {} },
     '../lib/asynchandler': { asyncHandler },
+    '../lib/cliente-compartido': { normalizarCliente: (b) => ({ nombre: b.nombre, correo: String(b.correo).toLowerCase(), telefono: b.telefono ?? '', enfermedades: [], lesiones: [] }) },
     '../lib/membresias-compartidas': {
       buscarCobertura: async () => null, saldo: async () => ({ total: null, disponibles: null }),
       apartados: { cancelarApartado: async (_db, id, clienteId) => { apartadosCancelados.push([id, clienteId]); return { idApartado: id, estado: 'cancelada' }; } },
@@ -75,7 +86,7 @@ async function conServidor(fn, { conGateway = true } = {}) {
   app.use(express.json());
   if (conGateway) app.locals.reservasCobro = cobro;
   app.use(rutas.crearSaludMovil());
-  app.use((req, res, next) => { res.locals.cliente = { id: Number(req.headers['x-cliente'] ?? 7), nombre: 'Ana López' }; next(); });
+  app.use((req, res, next) => { res.locals.cliente = { id: Number(req.headers['x-cliente'] ?? 7), nombre: 'Ana López', correo: 'ana@example.com' }; next(); });
   app.use(rutas.crearReservasMovil(pool));
   app.use((err, _req, res, _next) => res.status(err.status ?? 500).json({ error: err.message }));
   const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
@@ -148,3 +159,32 @@ test('cancelar apartado de membresía solo del cliente de la sesión; salud es p
 test('sin el gateway las reservaciones responden 503', () => conServidor(async ({ pedir }) => {
   assert.equal((await pedir('POST', '/reservaciones', { idHorario: H1 }))[0], 503);
 }, { conGateway: false }));
+
+test('el cliente confirma su asistencia desde la app; las reglas de Cobro llegan tal cual', () => conServidor(async ({ pedir, llamadas }) => {
+  let [st, d] = await pedir('POST', '/reservaciones/41/confirmar-asistencia');
+  assert.equal(st, 200); assert.equal(d.asistenciaConfirmadaCliente, true); assert.match(d.mensaje, /confirmada/);
+  assert.deepEqual(plano(llamadas.at(-1)), ['confirmar', 7, 41]);
+  [st, d] = await pedir('POST', '/reservaciones/40/confirmar-asistencia');
+  assert.equal(st, 409); assert.match(d.error, /10 minutos/);
+}));
+
+test('invitado: se registra con los datos de cliente y se reserva con la invitación del socio', () => conServidor(async ({ pedir, llamadas, consultas }) => {
+  const [st, d] = await pedir('POST', '/reservaciones/invitado', { idHorario: H1, invitado: { nombre: 'Luis Gómez', correo: 'Luis@Example.com', telefono: '5512345678' } });
+  assert.equal(st, 201);
+  assert.equal(d.invitadoRegistrado, true); assert.equal(d.pago.tipo, 'invitacion'); assert.equal(d.invitadoPor.nombre, 'Ana López');
+  assert.ok(consultas.some((c) => /INSERT INTO webcobro.clientes/.test(c.sql) && c.args[1] === 'luis@example.com'), 'registra al invitado como cliente');
+  const [, anfitrion, invitado, horario] = llamadas.find((l) => l[0] === 'invitar');
+  assert.equal(anfitrion, 7, 'el anfitrión sale de la sesión');
+  assert.deepEqual(plano(invitado), { id: 55, nombre: 'Luis Gómez' });
+  assert.equal(horario.idHorario, H1);
+}));
+
+test('invitado: sin invitaciones no se registra a nadie; el invitado no puede ser el mismo socio', () => conServidor(async ({ pedir, consultas }) => {
+  let [st, d] = await pedir('POST', '/reservaciones/invitado', { idHorario: H1, invitado: { nombre: 'Luis Gómez', correo: 'luis@example.com' } }, 8);
+  assert.equal(st, 409); assert.match(d.error, /invitaciones disponibles/);
+  assert.ok(!consultas.some((c) => /INSERT INTO webcobro.clientes/.test(c.sql)));
+  [st] = await pedir('POST', '/reservaciones/invitado', { idHorario: H1, invitado: { nombre: 'Ana López', correo: 'ANA@example.com' } });
+  assert.equal(st, 400);
+  [st, d] = await pedir('GET', '/invitaciones?fecha=' + fecha(1));
+  assert.equal(st, 200); assert.equal(d.disponibles, 1); assert.equal(d.membresias[0].total, 2);
+}));
