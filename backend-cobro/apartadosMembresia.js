@@ -65,6 +65,10 @@ async function crearApartado(db, { clienteId, membresiaId, opcionId, solicitudId
       (codigo, solicitud_id, cliente_id, catalogo_id, opcion_id, condiciones, precio, origen)
     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8) RETURNING id`,
   [codigo, solicitudId, clienteId, membresiaId, opcionId, JSON.stringify(condiciones), Number(condiciones.opcion.costo), origen]);
+  await require('./expedienteCliente').registrarEvento(db, {
+    clienteId, tipo: 'membresia_apartada', referencia: codigo, monto: Number(condiciones.opcion.costo), origen,
+    descripcion: `Apartó la membresía ${condiciones.nombre ?? ''} (por pagar en recepción)`, datos: { apartadoId: r.rows[0].id, membresiaId, opcionId },
+  });
   return { apartado: aApartado(await obtener(db, r.rows[0].id)), repetido: false };
 }
 
@@ -77,6 +81,10 @@ async function cancelarApartado(db, id, clienteId = null) {
   if (!actual || (clienteId !== null && actual.cliente_id !== clienteId)) throw fallo('Apartado no encontrado.', 404);
   if (actual.estado !== 'apartada') throw fallo(actual.estado === 'cobrada' ? 'Este apartado ya se cobró: no se puede cancelar.' : 'Este apartado ya estaba cancelado.');
   await db.query(`UPDATE webcobro.membresias_apartadas SET estado = 'cancelada', actualizado_en = NOW() WHERE id = $1`, [actual.id]);
+  await require('./expedienteCliente').registrarEvento(db, {
+    clienteId: actual.cliente_id, tipo: 'membresia_cancelada', referencia: actual.codigo, origen: clienteId !== null ? 'app' : 'recepcion',
+    descripcion: `Canceló la membresía apartada ${actual.condiciones?.nombre ?? actual.nombre ?? ''}`.trim(), datos: { apartadoId: actual.id },
+  });
   return aApartado({ ...actual, estado: 'cancelada' });
 }
 

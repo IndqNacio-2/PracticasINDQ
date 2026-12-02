@@ -196,6 +196,9 @@ export default function Reservaciones() {
       const { reservacion: r, mensaje } = await apiRes.crear({ horario, cliente: cliente!, ...(nTipo === 'invitado' ? { invitadoPor: nHost!.idUsuario } : {}), ...(nTipo === 'cortesia' ? { cortesia: nCod.replace(/^CT-?/i, 'CT-').toUpperCase() } : {}) },
       data?.todos ?? []);
       setData((d) => d && { ...d, res: [r, ...d.res] });
+      // Muestra la nueva reservación en la tabla aunque sea de otro día que el filtrado.
+      const k = diasEntre(t0, deClave(r.fechaClase));
+      setPer(k === 0 ? 'today' : k === 1 ? 'tom' : k >= 0 && k <= 6 ? '7' : 'all'); setTab('all'); setQ('');
       setNuevo(false);
       toast('Reservación creada', mensaje || `${r.nombreCliente}: ${r.clase}, ${r.fechaClase} a las ${hora12(horas(r.horaClase).ini)} · Código ${r.codigo}${r.estadoCupo === 'espera' ? ' (lista de espera)' : ''}`);
       void recargar(true);
@@ -207,8 +210,17 @@ export default function Reservaciones() {
     if (!rg) return;
     if (!rgSlot) { toast('Elige un horario', 'Selecciona el nuevo horario para reagendar.', 'error'); return; }
     const r = rg;
-    setRg(null);
     const horario = (data?.horarios ?? []).find((h) => h.idHorario === rgSlot);
+    if (!horario) return;
+    // Confirmación antes de llamar al servicio: Cancelar solo cierra la ventana, sin cambios.
+    const dn = deClave(horario.fecha);
+    const ok = await confirmar({
+      t: `¿Reagendar la reservación de ${r.nombreCliente}?`,
+      p: <>{r.clase} pasará del {r.fechaClase} a las {hora12(horas(r.horaClase).ini)} al <b>{DOW[dn.getDay()]} {dn.getDate()} {MES[dn.getMonth()]} a las {hora12(horario.horaInicio)}</b> con {horario.nombreEntrenador || 'Sin asignar'}. Solo se puede reagendar una vez: después ya no podrá volver a reagendarse.</>,
+      y: 'Aceptar', n: 'Cancelar', tono: 'cal', icon: 'calendario',
+    });
+    if (!ok) return;
+    setRg(null);
     await accion(r, 'reagendar', ['Reservación reagendada', `${r.nombreCliente}: ${r.clase}. Ya no podrá volver a reagendarse.`], horario);
   };
 

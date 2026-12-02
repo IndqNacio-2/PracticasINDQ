@@ -1,6 +1,7 @@
 import { Pool } from 'pg';
 import { isValidObjectId } from 'mongoose';
 import { Horario } from '../models/Horarios/horarios';
+import { Usuario } from '../models/Usuarios/usuarios';
 
 // =====================================================================
 // Reportes de la administrativa (sección 3.1.6).
@@ -167,26 +168,81 @@ export async function reporteVentas(f: Filtros) {
                ${base} ORDER BY s.sold_at DESC LIMIT ${MAX_TICKETS + 1}`, params),
     ]);
 
+    // Ventas de recepción: clases y membresías cobradas (webcobro.pagos). Se suman a las del punto de venta.
+    const recepcion = await consulta<{ folio: string; creado: Date; fecha: string; hora: number; horaTexto: string; total: number;
+        formaPago: string; usuario: string; cliente: string; categoria: string; nombre: string }>(
+        `SELECT p.folio, p.creado_en AS creado,
+                to_char((p.creado_en AT TIME ZONE $1)::date, 'YYYY-MM-DD') AS fecha,
+                EXTRACT(HOUR FROM p.creado_en AT TIME ZONE $1)::int AS hora,
+                to_char(p.creado_en AT TIME ZONE $1, 'HH24:MI') AS "horaTexto",
+                p.monto::float8 AS total, p.metodo_pago AS "formaPago", COALESCE(p.usuario, '') AS usuario,
+                COALESCE(p.cliente_nombre, '') AS cliente,
+                CASE WHEN p.reserva_id IS NOT NULL THEN 'Clases' WHEN mc.id IS NOT NULL OR p.folio LIKE 'MEM-%' THEN 'Membresías' ELSE 'Recepción' END AS categoria,
+                COALESCE(r.clase, mc.condiciones->>'nombre', 'Cobro de recepción') AS nombre
+           FROM webcobro.pagos p
+           LEFT JOIN webcobro.reservas r ON r.id = p.reserva_id
+           LEFT JOIN webcobro.membresias_compras mc ON mc.pago_id = p.id
+          WHERE ${tiempo('p.creado_en')}
+          ORDER BY p.creado_en DESC`, params).catch((err) => { if (err?.code === '42P01') return []; throw err; });
+    const vendedores = await consulta<{ folio: string; usuario: string }>(
+        `SELECT s.folio, COALESCE(s.seller_id, '') AS usuario ${base}`, params);
+    const nombres = await nombresDeUsuarios([...recepcion.map((r) => r.usuario), ...vendedores.map((v) => v.usuario)]);
+    const nombreDe = (u: string) => nombres.get(u) ?? (isValidObjectId(u) ? 'Usuario eliminado' : u || 'Sin registro');
+    const vendedorDe = new Map(vendedores.map((v) => [v.folio, nombreDe(v.usuario)]));
+
     const resumen = resumenFilas[0];
-    const ventasPorDia = new Map(dias.map((d) => [d.fecha, d]));
-    const ventasPorHora = new Map(horas.map((h) => [h.hora, h]));
+    const ventasPorDia = new Map(dias.map((d) => [d.fecha, { ...d }]));
+    const ventasPorHora = new Map(horas.map((h) => [h.hora, { ...h }]));
+    for (const r of recepcion) {
+        const d = ventasPorDia.get(r.fecha) ?? { fecha: r.fecha, transacciones: 0, ventas: 0 };
+        d.ventas += r.total; d.transacciones += 1; ventasPorDia.set(r.fecha, d);
+        const h = ventasPorHora.get(r.hora) ?? { hora: r.hora, transacciones: 0, ventas: 0 };
+        h.ventas += r.total; h.transacciones += 1; ventasPorHora.set(r.hora, h);
+    }
 
     const categorias = new Map<string, { categoria: string; total: number; unidades: number }>();
-    for (const p of productos) {
-        const actual = categorias.get(p.categoria) ?? { categoria: p.categoria, total: 0, unidades: 0 };
-        actual.total += p.importe;
-        actual.unidades += p.unidades;
-        categorias.set(p.categoria, actual);
+    const sumarCategoria = (categoria: string, total: number, unidades: number) => {
+        const actual = categorias.get(categoria) ?? { categoria, total: 0, unidades: 0 };
+        actual.total += total;
+        actual.unidades += unidades;
+        categorias.set(categoria, actual);
+    };
+    for (const p of productos) sumarCategoria(p.categoria, p.importe, p.unidades);
+    for (const r of recepcion) sumarCategoria(r.categoria, r.total, 1);
+
+    // Conceptos de recepción agrupados como "productos" (clase o membresía por nombre).
+    const conceptos = new Map<string, FilaProductoVendido>();
+    for (const r of recepcion) {
+        const k = `${r.categoria}\u0000${r.nombre}`;
+        const c = conceptos.get(k) ?? { categoria: r.categoria, nombre: r.nombre, precio: 0, unidades: 0, importe: 0 };
+        c.unidades += 1; c.importe += r.total; c.precio = redondear(c.importe / c.unidades);
+        conceptos.set(k, c);
     }
+    const todosLosProductos = [...productos, ...[...conceptos.values()].map((c) => ({ ...c, importe: redondear(c.importe) }))]
+        .sort((a, b) => b.importe - a.importe);
+
+    // Cada venta registrada (punto de venta y recepción), de la más reciente a la más antigua.
+    const registros = [
+        ...tickets.map((t) => ({ fecha: t.fecha, hora: t.hora, folio: t.folio, origen: 'Punto de venta', concepto: `${t.articulos} artículo${t.articulos === 1 ? '' : 's'}`,
+            cliente: '', formaPago: t.formaPago, total: t.total, atendio: vendedorDe.get(t.folio) ?? 'Sin registro' })),
+        ...recepcion.map((r) => ({ fecha: r.fecha, hora: r.horaTexto, folio: r.folio, origen: `Recepción · ${r.categoria}`, concepto: r.nombre,
+            cliente: r.cliente, formaPago: r.formaPago, total: r.total, atendio: nombreDe(r.usuario) })),
+    ].sort((a, b) => `${b.fecha} ${b.hora}`.localeCompare(`${a.fecha} ${a.hora}`));
+
+    const totalRecepcion = recepcion.reduce((s, r) => s + r.total, 0);
+    const transacciones = resumen.transacciones + recepcion.length;
+    const totalVentas = resumen.total + totalRecepcion;
 
     return {
         filtros: filtrosRespuesta(f),
         resumen: {
-            totalVentas: redondear(resumen.total),
-            transacciones: resumen.transacciones,
-            ticketPromedio: redondear(resumen.promedio),
+            totalVentas: redondear(totalVentas),
+            transacciones,
+            ticketPromedio: transacciones ? redondear(totalVentas / transacciones) : 0,
             unidadesVendidas: productos.reduce((s, p) => s + p.unidades, 0),
-            productoTop: productos[0]?.nombre ?? null,
+            productoTop: todosLosProductos[0]?.nombre ?? null,
+            puntoDeVenta: redondear(resumen.total),
+            recepcion: redondear(totalRecepcion),
         },
         porDia: rangoDeDias(f.desde, f.hasta).map((fecha) => ({
             fecha,
@@ -201,9 +257,140 @@ export async function reporteVentas(f: Filtros) {
         porCategoria: [...categorias.values()]
             .map((c) => ({ ...c, total: redondear(c.total) }))
             .sort((a, b) => b.total - a.total),
-        productos,
+        productos: todosLosProductos,
         tickets: tickets.slice(0, MAX_TICKETS),
         ticketsTruncados: tickets.length > MAX_TICKETS,
+        registros: registros.slice(0, MAX_TICKETS * 2),
+        registrosTruncados: registros.length > MAX_TICKETS * 2,
+    };
+}
+
+// ---------------------------------------------------------------------
+// 1b. ENTRADAS Y SALIDAS DE DINERO — de las dos cajas
+//   Entradas: cobros de recepción (clases y membresías, webcobro.pagos), ventas del punto de venta
+//             (webpontoventa.sales) y otros ingresos (webcobro.caja_movimientos tipo ingreso).
+//   Salidas:  gastos (webcobro.caja_movimientos tipo gasto). Los registros cancelados no cuentan.
+//   Un pago mixto se separa en una línea por método para que el filtro por método sea exacto.
+// ---------------------------------------------------------------------
+
+export type AreaCaja = 'recepcion' | 'punto_venta';
+export type MetodoPago = 'efectivo' | 'tarjeta' | 'transferencia';
+export interface FiltrosDinero { area: AreaCaja | null; flujo: 'entrada' | 'salida' | null; metodo: MetodoPago | null }
+const AREAS_CAJA: Record<AreaCaja, string> = { recepcion: 'Recepción', punto_venta: 'Punto de venta' };
+const METODOS_PAGO: MetodoPago[] = ['efectivo', 'tarjeta', 'transferencia'];
+const MAX_MOVIMIENTOS_DINERO = 1000;
+
+/** ?area=recepcion|punto_venta &flujo=entradas|salidas &metodo=efectivo|tarjeta|transferencia (vacío = todos). */
+export function leerFiltrosDinero(query: Record<string, unknown>): { ok: true; filtros: FiltrosDinero } | { ok: false; error: string } {
+    const area = texto(query.area), flujo = texto(query.flujo), metodo = texto(query.metodo);
+    if (area && !(area in AREAS_CAJA)) return { ok: false, error: 'La caja debe ser recepcion o punto_venta' };
+    if (flujo && !['entradas', 'salidas'].includes(flujo)) return { ok: false, error: 'El tipo debe ser entradas o salidas' };
+    if (metodo && !METODOS_PAGO.includes(metodo as MetodoPago)) return { ok: false, error: 'El método debe ser efectivo, tarjeta o transferencia' };
+    return {
+        ok: true,
+        filtros: {
+            area: (area || null) as AreaCaja | null,
+            flujo: flujo === 'entradas' ? 'entrada' : flujo === 'salidas' ? 'salida' : null,
+            metodo: (metodo || null) as MetodoPago | null,
+        },
+    };
+}
+
+interface FilaDinero {
+    id: string; fecha: Date; area: AreaCaja; flujo: 'entrada' | 'salida'; origen: string; folio: string; concepto: string;
+    metodo: string; monto: number; partes: { metodo: string; monto: number }[] | null; usuario: string;
+}
+
+const desglosar = (f: FilaDinero) => (Array.isArray(f.partes) && f.partes.length
+    ? f.partes.map((p) => ({ ...f, metodo: String(p.metodo), monto: Number(p.monto), mixto: true }))
+    : [{ ...f, monto: Number(f.monto), mixto: false }]);
+
+export async function reporteDinero(f: Filtros, d: FiltrosDinero) {
+    const params = paramsTiempo(f);
+    const quiere = (area: AreaCaja, flujo: 'entrada' | 'salida') => (!d.area || d.area === area) && (!d.flujo || d.flujo === flujo);
+    const vacia = Promise.resolve([] as FilaDinero[]);
+    // caja_movimientos la crea db/caja-invitaciones.sql; si aún no existe, el reporte sigue sin gastos.
+    const sinTabla = (err: { code?: string }) => { if (err?.code === '42P01') return [] as FilaDinero[]; throw err; };
+
+    const [pagos, ventas, movimientos] = await Promise.all([
+        quiere('recepcion', 'entrada') ? consulta<FilaDinero>(
+            `SELECT 'p' || p.id AS id, p.creado_en AS fecha, 'recepcion' AS area, 'entrada' AS flujo,
+                    CASE WHEN p.reserva_id IS NOT NULL THEN 'Clase' WHEN p.folio LIKE 'MEM-%' THEN 'Membresía' ELSE 'Cobro de recepción' END AS origen,
+                    COALESCE(p.folio, '') AS folio, COALESCE(p.cliente_nombre, '') AS concepto,
+                    p.metodo_pago AS metodo, p.monto::float8 AS monto,
+                    CASE WHEN jsonb_typeof(to_jsonb(p)->'pagos') = 'array' THEN to_jsonb(p)->'pagos' END AS partes,
+                    COALESCE(p.usuario, '') AS usuario
+               FROM webcobro.pagos p WHERE ${tiempo('p.creado_en')}`, params) : vacia,
+        quiere('punto_venta', 'entrada') ? consulta<FilaDinero>(
+            `SELECT 's' || s.id AS id, s.sold_at AS fecha, 'punto_venta' AS area, 'entrada' AS flujo, 'Venta de productos' AS origen,
+                    s.folio, 'Venta en punto de venta' AS concepto, s.payment_method AS metodo, s.total::float8 AS monto,
+                    (SELECT jsonb_agg(jsonb_build_object('metodo', e->>'method', 'monto', (e->>'amount')::numeric))
+                       FROM jsonb_array_elements(CASE WHEN jsonb_typeof(to_jsonb(s)->'payments') = 'array' THEN to_jsonb(s)->'payments' ELSE '[]'::jsonb END) e) AS partes,
+                    COALESCE(s.seller_id, '') AS usuario
+               FROM webpontoventa.sales s WHERE s.status = 'completed' AND ${tiempo('s.sold_at')}`, params) : vacia,
+        consulta<FilaDinero>(
+            `SELECT 'm' || m.id AS id, m.creado_en AS fecha, m.area,
+                    CASE WHEN m.tipo = 'gasto' THEN 'salida' ELSE 'entrada' END AS flujo,
+                    CASE WHEN m.tipo = 'gasto' THEN 'Gasto' ELSE 'Otro ingreso' END AS origen,
+                    COALESCE(m.comprobante, '') AS folio, m.concepto, m.metodo_pago AS metodo, m.monto::float8 AS monto,
+                    NULL::jsonb AS partes, COALESCE(m.registrado_nombre, m.registrado_por, '') AS usuario
+               FROM webcobro.caja_movimientos m WHERE m.estado = 'activo' AND ${tiempo('m.creado_en')}`, params)
+            .then((filas) => filas.filter((m) => quiere(m.area, m.flujo))).catch(sinTabla),
+    ]);
+
+    const lineas = [...pagos, ...ventas, ...movimientos].flatMap(desglosar)
+        .filter((l) => !d.metodo || l.metodo === d.metodo)
+        .sort((a, b) => new Date(b.fecha).getTime() - new Date(a.fecha).getTime());
+    const nombres = await nombresDeUsuarios(lineas.map((l) => l.usuario));
+
+    type Linea = (typeof lineas)[number];
+    const suma = (filtro: (l: Linea) => boolean) => redondear(lineas.filter(filtro).reduce((t, l) => t + l.monto, 0));
+    const entradas = suma((l) => l.flujo === 'entrada');
+    const salidas = suma((l) => l.flujo === 'salida');
+    const porDiaMapa = new Map<string, { entradas: number; salidas: number }>();
+    const porOrigen = new Map<string, { origen: string; flujo: string; movimientos: number; total: number }>();
+    for (const l of lineas) {
+        const dia = fechaHoraLocal(l.fecha).slice(0, 10);
+        const x = porDiaMapa.get(dia) ?? { entradas: 0, salidas: 0 };
+        if (l.flujo === 'entrada') x.entradas += l.monto; else x.salidas += l.monto;
+        porDiaMapa.set(dia, x);
+        const o = porOrigen.get(l.origen) ?? { origen: l.origen, flujo: l.flujo, movimientos: 0, total: 0 };
+        o.movimientos += 1;
+        o.total += l.monto;
+        porOrigen.set(l.origen, o);
+    }
+
+    return {
+        filtros: { ...filtrosRespuesta(f), area: d.area, flujo: d.flujo, metodo: d.metodo },
+        resumen: {
+            entradas,
+            salidas,
+            neto: redondear(entradas - salidas),
+            movimientos: lineas.length,
+            porMetodo: METODOS_PAGO.map((metodo) => ({
+                metodo,
+                entradas: suma((l) => l.metodo === metodo && l.flujo === 'entrada'),
+                salidas: suma((l) => l.metodo === metodo && l.flujo === 'salida'),
+            })),
+        },
+        porDia: rangoDeDias(f.desde, f.hasta).map((fecha) => ({
+            fecha,
+            entradas: redondear(porDiaMapa.get(fecha)?.entradas ?? 0),
+            salidas: redondear(porDiaMapa.get(fecha)?.salidas ?? 0),
+        })),
+        porOrigen: [...porOrigen.values()].map((o) => ({ ...o, total: redondear(o.total) })).sort((a, b) => b.total - a.total),
+        movimientos: lineas.slice(0, MAX_MOVIMIENTOS_DINERO).map((l) => ({
+            fecha: fechaHoraLocal(l.fecha),
+            tipo: l.flujo === 'entrada' ? 'Entrada' : 'Salida',
+            caja: AREAS_CAJA[l.area] ?? l.area,
+            origen: l.origen,
+            folio: l.folio,
+            concepto: l.concepto,
+            metodo: l.mixto ? `${l.metodo} (pago mixto)` : l.metodo,
+            monto: redondear(l.monto),
+            registro: nombres.get(l.usuario) ?? (isValidObjectId(l.usuario) ? 'Usuario eliminado' : l.usuario || 'Sin registro'),
+        })),
+        movimientosTruncados: lineas.length > MAX_MOVIMIENTOS_DINERO,
     };
 }
 
@@ -347,6 +534,22 @@ export async function reporteAsistenciaClases(f: Filtros) {
     };
 }
 
+// Nombre de los usuarios (MongoDB) que registraron algo con su id.
+async function nombresDeUsuarios(valores: string[]): Promise<Map<string, string>> {
+    const ids = [...new Set(valores.filter((v) => isValidObjectId(v)))];
+    if (!ids.length) return new Map();
+    try {
+        const usuarios = await Usuario.find({ _id: { $in: ids } }).select('nombre apellidos').lean<{ _id: unknown; nombre?: string; apellidos?: string }[]>();
+        return new Map(usuarios.map((u) => [String(u._id), `${u.nombre ?? ''} ${u.apellidos ?? ''}`.trim()]));
+    } catch {
+        return new Map();
+    }
+}
+
+const fechaHoraLocal = (d: Date) => new Intl.DateTimeFormat('sv-SE', {
+    timeZone: ZONA_HORARIA, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+}).format(new Date(d));
+
 // ---------------------------------------------------------------------
 // 4. INVENTARIO — existencias actuales y mermas del periodo
 // ---------------------------------------------------------------------
@@ -362,21 +565,31 @@ export async function reporteInventario(f: Filtros) {
                     stock::int AS stock, minimum_stock::int AS "stockMinimo", status AS estatus
                FROM webpontoventa.products ORDER BY name`),
         consulta<{
-            id: number; folio: string; producto: string; cantidad: number; motivo: string;
-            observaciones: string; costoUnitario: number; perdida: number; fecha: string; registradoPor: string;
+            id: string; folio: string; producto: string; cantidad: number; motivo: string;
+            observaciones: string; costoUnitario: number; perdida: number; creado: Date; registradoPor: string;
         }>(
-            `SELECT w.id, w.folio, p.name AS producto, w.quantity::int AS cantidad, w.reason AS motivo,
-                    w.observations AS observaciones, w.unit_cost::float8 AS "costoUnitario",
-                    (w.quantity * w.unit_cost)::float8 AS perdida,
-                    to_char(w.created_at AT TIME ZONE $1, 'YYYY-MM-DD HH24:MI') AS fecha,
-                    w.registered_by AS "registradoPor"
-               FROM webpontoventa.waste_records w
-               JOIN webpontoventa.products p ON p.id = w.product_id
-              WHERE (w.created_at AT TIME ZONE $1)::date BETWEEN $2::date AND $3::date
-              ORDER BY w.created_at DESC`,
+            // Mermas del módulo anterior (waste_records) y las que se registran en Movimientos
+            // (inventory_movements tipo merma, valuadas al costo actual del producto).
+            `SELECT * FROM (
+                SELECT 'w' || w.id AS id, w.folio, p.name AS producto, w.quantity::int AS cantidad, w.reason AS motivo,
+                       w.observations AS observaciones, w.unit_cost::float8 AS "costoUnitario",
+                       (w.quantity * w.unit_cost)::float8 AS perdida, w.created_at AS creado,
+                       w.registered_by::text AS "registradoPor"
+                  FROM webpontoventa.waste_records w
+                  JOIN webpontoventa.products p ON p.id = w.product_id
+                 WHERE (w.created_at AT TIME ZONE $1)::date BETWEEN $2::date AND $3::date
+                UNION ALL
+                SELECT 'm' || m.id, 'MOV-' || m.id, p.name, m.quantity::int, 'ajuste', m.reason,
+                       COALESCE(p.cost, 0)::float8, (m.quantity * COALESCE(p.cost, 0))::float8, m.created_at,
+                       COALESCE(to_jsonb(m) ->> 'registered_by', '')
+                  FROM webpontoventa.inventory_movements m
+                  JOIN webpontoventa.products p ON p.id = m.product_id
+                 WHERE m.type = 'merma' AND (m.created_at AT TIME ZONE $1)::date BETWEEN $2::date AND $3::date
+             ) t ORDER BY creado DESC`,
             [ZONA_HORARIA, f.desde, f.hasta]),
     ]);
 
+    const nombres = await nombresDeUsuarios(mermas.map((m) => m.registradoPor));
     const activos = productos.filter((p) => p.estatus === 'active');
     const porMotivo = new Map<string, { motivo: string; registros: number; unidades: number; perdida: number }>();
     for (const m of mermas) {
@@ -401,7 +614,12 @@ export async function reporteInventario(f: Filtros) {
             mermasPerdida: redondear(mermas.reduce((s, m) => s + m.perdida, 0)),
         },
         productos,
-        mermas: mermas.map((m) => ({ ...m, perdida: redondear(m.perdida) })),
+        mermas: mermas.map(({ creado, ...m }) => ({
+            ...m,
+            fecha: fechaHoraLocal(creado),
+            registradoPor: nombres.get(m.registradoPor) ?? (isValidObjectId(m.registradoPor) ? 'Usuario eliminado' : m.registradoPor),
+            perdida: redondear(m.perdida),
+        })),
         mermasPorMotivo: [...porMotivo.values()]
             .map((m) => ({ ...m, perdida: redondear(m.perdida) }))
             .sort((a, b) => b.perdida - a.perdida),
@@ -425,28 +643,33 @@ async function clasificacionDisponible(): Promise<boolean> {
     return tieneClasificacion;
 }
 
+const ESTADO_TEXTO: Record<string, string> = { puntual: 'Puntual', retardo: 'Retardo', inasistencia: 'Falta', sin_turno: 'Sin turno ese día' };
+
 export async function reportePersonal(f: Filtros) {
     const params = paramsTiempo(f);
     const clasificado = await clasificacionDisponible();
     const estado = clasificado ? 'a.estado' : 'NULL::text';
     const automatica = clasificado ? 'a.automatica' : 'false';
 
-    const [empleados, registros] = await Promise.all([
-        consulta<{
-            codigo: string; nombre: string; rol: string; entradas: number; puntuales: number;
-            retardos: number; faltas: number; sinTurno: number;
-        }>(
-            `SELECT e.codigo, e.nombre, e.rol,
-                    COUNT(a.id)::int AS entradas,
-                    COUNT(a.id) FILTER (WHERE ${estado} = 'puntual')::int AS puntuales,
-                    COUNT(a.id) FILTER (WHERE ${estado} = 'retardo')::int AS retardos,
-                    COUNT(a.id) FILTER (WHERE ${estado} = 'inasistencia')::int AS faltas,
-                    COUNT(a.id) FILTER (WHERE ${estado} = 'sin_turno')::int AS "sinTurno"
-               FROM webcobro.empleados e
-               LEFT JOIN webcobro.asistencias a
-                      ON a.codigo = e.codigo AND a.tipo = 'entrada' AND ${tiempo('a.creado_en')}
-              GROUP BY e.codigo, e.nombre, e.rol
-              ORDER BY e.nombre`, params),
+    // Personal: usuarios de la plataforma (USR-<id>: entrenadores, recepción y punto de venta) y
+    // empleados del esquema anterior (EMP-xxx). Las faltas automáticas no cuentan como entradas.
+    const [conteos, anteriores, usuarios, registros] = await Promise.all([
+        consulta<{ codigo: string; entradas: number; puntuales: number; retardos: number; faltas: number; sinTurno: number }>(
+            `SELECT a.codigo,
+                    COUNT(*) FILTER (WHERE NOT ${automatica})::int AS entradas,
+                    COUNT(*) FILTER (WHERE ${estado} = 'puntual')::int AS puntuales,
+                    COUNT(*) FILTER (WHERE ${estado} = 'retardo')::int AS retardos,
+                    COUNT(*) FILTER (WHERE ${estado} = 'inasistencia')::int AS faltas,
+                    COUNT(*) FILTER (WHERE ${estado} = 'sin_turno')::int AS "sinTurno"
+               FROM webcobro.asistencias a
+              WHERE a.tipo = 'entrada' AND (a.codigo LIKE 'EMP-%' OR a.codigo LIKE 'USR-%') AND ${tiempo('a.creado_en')}
+              GROUP BY a.codigo`, params),
+        consulta<{ codigo: string; nombre: string; rol: string }>('SELECT codigo, nombre, rol FROM webcobro.empleados ORDER BY nombre')
+            .catch(() => [] as { codigo: string; nombre: string; rol: string }[]),
+        // Todo el personal que checa (el administrador no tiene tolerancias: sus entradas quedan "sin turno").
+        Usuario.find({ rol: { $in: ['administrador', 'entrenador', 'recepcion', 'vendedor'] } }).select('_id nombre apellidos rol estatus')
+            .lean<{ _id: unknown; nombre?: string; apellidos?: string; rol: string; estatus?: string }[]>()
+            .catch(() => []),
         consulta<{
             codigo: string; nombre: string; fecha: string; entrada: string | null;
             salida: string | null; estado: string | null; automatica: boolean;
@@ -458,11 +681,26 @@ export async function reportePersonal(f: Filtros) {
                     (ARRAY_AGG(${estado} ORDER BY a.creado_en) FILTER (WHERE a.tipo = 'entrada'))[1] AS estado,
                     BOOL_OR(${automatica}) AS automatica
                FROM webcobro.asistencias a
-              WHERE a.codigo LIKE 'EMP-%' AND ${tiempo('a.creado_en')}
+              WHERE (a.codigo LIKE 'EMP-%' OR a.codigo LIKE 'USR-%') AND ${tiempo('a.creado_en')}
               GROUP BY a.codigo, a.nombre, 3
               ORDER BY 3 DESC, a.nombre
               LIMIT ${MAX_REGISTROS_PERSONAL + 1}`, params),
     ]);
+
+    const ROL: Record<string, string> = { administrador: 'Administrador', entrenador: 'Entrenador', recepcion: 'Recepción', vendedor: 'Punto de venta' };
+    const porCodigo = new Map(conteos.map((c) => [c.codigo, c]));
+    const ceros = { entradas: 0, puntuales: 0, retardos: 0, faltas: 0, sinTurno: 0 };
+    const personas = [
+        ...usuarios.map((u) => ({ codigo: `USR-${String(u._id).toUpperCase()}`, nombre: `${u.nombre ?? ''} ${u.apellidos ?? ''}`.trim(), rol: ROL[u.rol] ?? u.rol, activo: u.estatus !== 'inactivo' })),
+        ...anteriores.map((e) => ({ ...e, activo: true })),
+    ]
+        // Los usuarios dados de baja solo aparecen si tienen registros en el periodo.
+        .filter((p) => p.activo || porCodigo.has(p.codigo))
+        .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+    const empleados = personas.map(({ codigo, nombre, rol }) => {
+        const { codigo: _c, ...c } = porCodigo.get(codigo) ?? { codigo, ...ceros };
+        return { nombre, rol, ...c, codigo };
+    });
 
     const porEmpleado = empleados.map((e) => {
         // Días con turno evaluado: puntual + retardo + falta (sin_turno no cuenta para los porcentajes).
@@ -498,7 +736,14 @@ export async function reportePersonal(f: Filtros) {
             ausentismoPct: porcentaje(totales.faltas, totales.evaluados),
         },
         porEmpleado,
-        registros: registros.slice(0, MAX_REGISTROS_PERSONAL),
+        // Un renglón por persona y día: hora de entrada, salida y cómo se clasificó.
+        registros: registros.slice(0, MAX_REGISTROS_PERSONAL).map((x) => {
+            const p = personas.find((y) => y.codigo === x.codigo);
+            return {
+                fecha: x.fecha, nombre: x.nombre, rol: p?.rol ?? '', entrada: x.entrada ?? (x.automatica ? 'No checó' : ''), salida: x.salida ?? '',
+                resultado: ESTADO_TEXTO[x.estado ?? ''] ?? 'Sin evaluar', automatica: x.automatica, codigo: x.codigo,
+            };
+        }),
         registrosTruncados: registros.length > MAX_REGISTROS_PERSONAL,
     };
 }

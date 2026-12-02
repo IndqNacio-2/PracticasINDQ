@@ -3,14 +3,15 @@ import { mensajeError, pos } from '../lib/api';
 import { hoyDMY, money, norm } from '../lib/format';
 import { useSesion } from '../shell/AppShell';
 import { Icon } from '../ui/Icon';
-import { CobroDrawer, TicketDialog, type Ticket } from '../ui/Cobro';
+import { CobroDrawer, TicketDialog, type DatosPago, type Ticket } from '../ui/Cobro';
 import { Cargando, ErrorBox, Kpis, Search, SecHead, Tabs, useCarga, useFeedback } from '../ui/kit';
 
 export interface ProductoPos { id: number; code: string; name: string; description: string; category: string; price: number; cost: number; stock: number; minimumStock: number; status: 'active' | 'inactive' }
 export interface Venta {
   id: number; folio: string; date: string; time: string; sellerId: string | null; cashClosingId: number | null;
   items: { name: string; qty: number; unitPrice: number; subtotal: number }[]; subtotal: number; discount: number; total: number;
-  paymentMethod: 'efectivo' | 'tarjeta' | 'transferencia'; cashReceived?: number; change?: number; transferRef?: string;
+  paymentMethod: 'efectivo' | 'tarjeta' | 'transferencia' | 'mixto'; cashReceived?: number; change?: number; transferRef?: string;
+  payments?: { method: string; amount: number }[] | null;
 }
 
 export default function VentaPage() {
@@ -44,16 +45,20 @@ export default function VentaPage() {
     return x;
   });
 
-  const pagar = async (pg: { metodoPago: string; efectivoRecibido?: number; referencia?: string }) => {
+  const pagar = async (pg: DatosPago) => {
     try {
       const r = await pos.post<{ sale: Venta }>('/api/sales', {
         items: items.map((x) => ({ productId: x.p.id, quantity: x.n })), discount: descuento, paymentMethod: pg.metodoPago,
-        ...(pg.metodoPago === 'efectivo' ? { cashReceived: pg.efectivoRecibido } : {}), ...(pg.metodoPago === 'transferencia' && pg.referencia ? { transferRef: pg.referencia } : {}),
+        ...(pg.efectivoRecibido !== undefined && (pg.metodoPago === 'efectivo' || pg.metodoPago === 'mixto') ? { cashReceived: pg.efectivoRecibido } : {}),
+        ...(pg.referencia && (pg.metodoPago === 'transferencia' || pg.metodoPago === 'mixto') ? { transferRef: pg.referencia } : {}),
+        // Varios métodos: el desglose (2 o 3 métodos) suma el total de la venta.
+        ...(pg.metodoPago === 'mixto' ? { payments: pg.payments } : {}),
       });
       const v = r.sale;
       setTicket({
         folio: v.folio, fecha: new Date().toISOString(), usuario: `${yo.nombre} ${yo.apellidos}`, metodoPago: v.paymentMethod, total: v.total,
         efectivoRecibido: v.cashReceived ?? null, cambio: v.change ?? null, referencia: v.transferRef ?? null,
+        ...(v.paymentMethod === 'mixto' && v.payments ? { pagos: v.payments.map((x) => ({ metodo: x.method, monto: x.amount })) } : {}),
         items: [...v.items.map((i) => ({ descripcion: i.name, cantidad: i.qty, precioUnitario: i.unitPrice, importe: i.subtotal })), ...(v.discount ? [{ descripcion: 'Descuento', cantidad: 1, precioUnitario: -v.discount, importe: -v.discount }] : [])],
       });
       setCarrito({}); setDesc(''); setCobrar(false);
@@ -116,7 +121,7 @@ export default function VentaPage() {
           {items.length > 0 && <button className="btn cancel" style={{ width: '100%' }} onClick={() => { setCarrito({}); setDesc(''); }}>Vaciar venta</button>}
         </aside>
       </div>
-      <CobroDrawer open={cobrar} onClose={() => setCobrar(false)} titulo="Cobrar venta" sub="Punto de venta" total={total} onCobrar={pagar}
+      <CobroDrawer mixto open={cobrar} onClose={() => setCobrar(false)} titulo="Cobrar venta" sub="Punto de venta" total={total} onCobrar={pagar}
         resumen={<>{items.map(({ p, n }) => <div className="nu-tkr" key={p.id}><span>{n} × {p.name}</span><b>{money(n * p.price)}</b></div>)}
           {descuento > 0 && <div className="nu-tkr"><span>Descuento</span><b>−{money(descuento)}</b></div>}</>} />
       <TicketDialog ticket={ticket} onClose={() => setTicket(null)} />

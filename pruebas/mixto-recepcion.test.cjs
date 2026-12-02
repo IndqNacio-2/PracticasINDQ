@@ -37,7 +37,7 @@ function servidor(disponible) {
     express: () => app, cors: () => () => {}, pg: { Pool }, './ticketService': { imprimirTicket: async () => false },
     './reservasFlujo': { marcarInasistencias: async () => 0, decorarReserva: x => x }, './validacionCliente': {}, './saludCliente': {},
     './codigoCliente': {}, './menoresCliente': {}, './permisosPersonal': {}, './membresiasService': { registrarRutas() {} }, './cortesiasService': { registrarRutas() {} },
-    './codigosReserva': {}, './asistenciaService': { montarAsistencia: () => ({}) }, './accesoChecador': {}, './pagoMixto': { validarMixto } };
+    './codigosReserva': {}, './asistenciaService': { montarAsistencia: () => ({}) }, './accesoChecador': {}, './pagoMixto': { validarMixto }, './expedienteCliente': { registrarEvento: async () => {}, describirReserva: () => '' } };
   mocks.express.json = () => () => {};
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'backend-cobro/serverWebCobro.js'), 'utf8'), {

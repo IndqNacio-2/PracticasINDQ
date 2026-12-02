@@ -21,7 +21,7 @@ type Resultado = { status: number; body: any };
 interface ReservasCobro {
     listar(clienteId: number): Promise<any[]>;
     obtener(clienteId: number, id: number): Promise<any | null>;
-    crear(cliente: { id: number; nombre: string }, horario: { idHorario: string; nombreClase: string; horaInicio: string; fecha: string }): Promise<Resultado>;
+    crear(cliente: { id: number; nombre: string }, horario: { idHorario: string; nombreClase: string; horaInicio: string; fecha: string }, extra?: { cortesia?: string }): Promise<Resultado>;
     cancelar(clienteId: number, id: number): Promise<Resultado>;
     reagendar(clienteId: number, id: number, horario: { idHorario: string; fecha: string }): Promise<Resultado>;
     confirmar(clienteId: number, id: number): Promise<Resultado>;
@@ -251,10 +251,14 @@ export function crearReservasMovil(pool: Pool) {
         res.json(await item(r));
     }));
 
-    // POST /reservaciones { idHorario } — si la membresía la cubre queda pagada; si no, se paga en recepción con el código.
+    // POST /reservaciones { idHorario, cortesia? } — si la membresía la cubre queda pagada; si no, se paga en recepción
+    // con el código. Con cortesia (CT-XXXXXX) la clase no tiene costo y el código queda usado.
     router.post('/reservaciones', asyncHandler(async (req, res) => {
+        const cortesia = req.body?.cortesia === undefined || req.body?.cortesia === null || req.body?.cortesia === ''
+            ? undefined : String(req.body.cortesia).trim().toUpperCase().replace(/^CT-?/, 'CT-');
+        if (cortesia !== undefined && !/^CT-[A-Z0-9]{6}$/.test(cortesia)) throw fallo(400, 'El código de cortesía debe tener el formato CT-XXXXXX.');
         const horario = await horarioReservable(req.body?.idHorario);
-        const r = await cobro(req).crear({ id: clienteId(res), nombre: String(res.locals.cliente.nombre) }, horario);
+        const r = await cobro(req).crear({ id: clienteId(res), nombre: String(res.locals.cliente.nombre) }, horario, cortesia ? { cortesia } : undefined);
         if (r.status >= 400) return responderError(res, r);
         const reservacion = r.body.reservacion;
         res.status(201).json({ ...await item(reservacion), mensaje: r.body.mensaje, accesosRestantes: await accesosRestantes(reservacion) });

@@ -18,7 +18,7 @@ export const conceptoMov = (m: Movimiento) => {
 };
 const stkState = (p: Producto) => (p.stock === 0 ? 'zero' : p.stock <= p.stockMinimo ? 'low' : 'ok');
 
-/** Panel "Registrar movimiento" (entrada, venta o merma/ajuste), compartido con Movimientos. */
+/** Panel "Registrar movimiento" (entrada o merma/ajuste), compartido con Movimientos. */
 export function MovimientoDrawer({ open, onClose, productos, idInicial, onHecho }: { open: boolean; onClose: () => void; productos: Producto[]; idInicial?: string; onHecho: (p: Producto) => void }) {
   const { toast } = useFeedback();
   const [pid, setPid] = useState(idInicial ?? '');
@@ -54,7 +54,7 @@ export function MovimientoDrawer({ open, onClose, productos, idInicial, onHecho 
     finally { setGuardando(false); }
   };
   return (
-    <Drawer open={open} onClose={onClose} onSubmit={guardar} title="Registrar movimiento" sub="Entradas de proveedor, ventas o ajustes de inventario."
+    <Drawer open={open} onClose={onClose} onSubmit={guardar} title="Registrar movimiento" sub="Entradas de proveedor y mermas o ajustes. Las ventas se registran en el punto de venta."
       footer={<DrawerFooter label="Registrar movimiento" onSave={guardar} onCancel={onClose} saving={guardando} />}>
       <div className="lbl">Producto</div>
       <div className="sbox">

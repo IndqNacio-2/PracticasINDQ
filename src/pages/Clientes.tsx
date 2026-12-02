@@ -35,7 +35,8 @@ function SaludPicker({ titulo, catalogo, elegidas, adicionales, onChange, ph }: 
   const [abierto, setAbierto] = useState(false);
   const [idx, setIdx] = useState(0);
   const ya = new Set([...elegidas, ...adicionales].map(norm));
-  const sugeridas = catalogo.filter((c) => !ya.has(norm(c.nombre)) && (!q.trim() || norm(c.nombre).includes(norm(q)))).slice(0, 8);
+  const sugeridas = catalogo.filter((c) => !ya.has(norm(c.nombre)) && (!q.trim() || norm(c.nombre).includes(norm(q))))
+    .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')); // todas las opciones; las ya elegidas no aparecen
   const exacta = catalogo.find((c) => norm(c.nombre) === norm(q));
   const puedeAdicional = q.trim().length >= 2 && !exacta && !ya.has(norm(q));
   const opciones: { tipo: 'cat' | 'add'; texto: string }[] = [
@@ -92,6 +93,8 @@ export default function Clientes() {
   const { toast, confirmar } = useFeedback();
   const yo = useSesion();
   const puedeDesbloquear = yo.rol === 'administrador' || yo.rol === 'recepcion';
+  // Solo administrador y recepción modifican clientes; el vendedor consulta y registra nuevos.
+  const puedeEditar = puedeDesbloquear;
   const { data, setData, error, loading, recargar } = useCarga(async () => {
     const [clientes, enf, les] = await Promise.all([apiClientes.listar(), catalogoSalud('enfermedades'), catalogoSalud('lesiones')]);
     return { clientes, enf, les };
@@ -285,10 +288,10 @@ export default function Clientes() {
                   {c.bloqueoApp?.activo && <span className="pill st-noas nu-blk" title={c.bloqueoApp.motivo}><Icon n="candado" />Bloqueado en app</span>}
                   {c.appActiva === false && on && <span className="pill st-pend nu-blk" title="Debe activar su cuenta en la app con su correo"><Icon n="app" />App sin activar</span>}</td>
                 <td><div className="acts">
-                  <IB icon="editar" tip="Editar" label={`Editar a ${n}`} onClick={() => abrir(c)} />
+                  {puedeEditar && <IB icon="editar" tip="Editar" label={`Editar a ${n}`} onClick={() => abrir(c)} />}
                   {c.bloqueoApp?.activo && puedeDesbloquear && <IB icon="on" kind="on" tip="Validar y permitir reservar" label={`Levantar bloqueo de ${n}`} onClick={() => desbloquear(c)} />}
-                  {on ? <IB icon="off" kind="off" tip="Dar de baja" label={`Dar de baja a ${n}`} onClick={() => alternar(c)} />
-                    : <IB icon="on" kind="on" tip="Reactivar" label={`Reactivar a ${n}`} onClick={() => alternar(c)} />}
+                  {puedeEditar && (on ? <IB icon="off" kind="off" tip="Dar de baja" label={`Dar de baja a ${n}`} onClick={() => alternar(c)} />
+                    : <IB icon="on" kind="on" tip="Reactivar" label={`Reactivar a ${n}`} onClick={() => alternar(c)} />)}
                 </div></td>
               </tr>
             );

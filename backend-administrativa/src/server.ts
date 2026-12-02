@@ -22,6 +22,7 @@ import { connectDB } from './lib/mongo';
 import { pool } from './lib/post';
 import { crearRutasClientesMovil } from './routes/clientes-movil.routes';
 import { crearRutasCortes, crearRutasMovimientosCaja } from './routes/caja.routes';
+import { crearRutasChecador } from './routes/checador.routes';
 import { iniciarMantenimientoHorizonte } from './services/mantener-horizonte-sesiones';
 
 if (!process.env.JWT_SECRET) {
@@ -44,6 +45,9 @@ app.use(['/api/clases', '/api/horarios', '/api/plantillas-horarios'], accesoProg
 app.use('/api/reservaciones', requireAuth, requireRole('administrador', 'recepcion'));
 app.use('/api/ventas', requireAuth, requireRole('administrador'));
 app.use('/api/clientes', requireAuth, requireRole('administrador', 'recepcion', 'vendedor'));
+// El vendedor consulta y registra clientes, pero no los modifica ni da de baja.
+app.use('/api/clientes', (req, res, next) => (req.auth?.rol === 'vendedor' && ['PATCH', 'PUT', 'DELETE'].includes(req.method)
+    ? res.status(403).json({ error: 'El punto de venta solo puede consultar y registrar clientes. Pide a recepción o a un administrador que haga el cambio.' }) : next()));
 app.use('/api/clientes', clienteRoutes);
 app.use('/api/reservaciones', reservacionRoutes);
 app.use('/api/horarios', horarioRoutes);
@@ -65,6 +69,8 @@ app.use('/api/avisos', requireAuth, requireRole('administrador'), crearRutasAvis
 // Caja de recepción y de punto de venta: corte a ciegas, gastos y otros ingresos.
 app.use('/api/cortes', crearRutasCortes(pool));
 app.use('/api/caja', crearRutasMovimientosCaja(pool));
+// Horario del local y tolerancias del checador del personal (administrador).
+app.use('/api/checador', crearRutasChecador(pool));
 
 // Exporta la app para que el gateway unificado pueda montarla bajo su prefijo
 // (/admin) en un solo puerto. Con GATEWAY_MODE no abre su propio puerto y un
