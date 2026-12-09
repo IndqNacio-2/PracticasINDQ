@@ -7,7 +7,7 @@
  * estaba y no se guarda una venta a medias.
  */
 
-import { postgresPool } from "../config/postgres.js";
+import { ZONA_HORARIA, postgresPool } from "../config/postgres.js";
 import type { SaleInput, SaleRecord } from "./sale.types.js";
 
 /**
@@ -17,7 +17,7 @@ import type { SaleInput, SaleRecord } from "./sale.types.js";
  * frontend recibe exactamente la forma que ya usa (items con name, qty,
  * unitPrice y subtotal) sin tener que unir nada.
  *
- * Formateo la fecha y la hora en la zona horaria de Mexico y no en la del
+ * Formateo la fecha y la hora en la zona horaria del gimnasio (La Paz) y no en la del
  * servidor, para que el ticket muestre la misma hora a la que se cobro.
  */
 const SALE_SELECT = `
@@ -26,8 +26,8 @@ const SALE_SELECT = `
     s.seller_id AS "sellerId",
     s.cash_closing_id AS "cashClosingId",
     s.folio,
-    to_char(s.sold_at AT TIME ZONE 'America/Mexico_City', 'DD/MM/YYYY') AS date,
-    to_char(s.sold_at AT TIME ZONE 'America/Mexico_City', 'HH24:MI')    AS time,
+    to_char(s.sold_at AT TIME ZONE '${ZONA_HORARIA}', 'DD/MM/YYYY') AS date,
+    to_char(s.sold_at AT TIME ZONE '${ZONA_HORARIA}', 'HH24:MI')    AS time,
     s.subtotal::float      AS subtotal,
     s.discount::float      AS discount,
     s.total::float         AS total,

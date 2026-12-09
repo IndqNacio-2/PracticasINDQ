@@ -24,7 +24,15 @@ function getRequiredEnvironmentVariable(name: string): string {
  * No colocamos usuarios ni contraseñas directamente en el código
  * para evitar publicar información privada en GitHub.
  */
+/*
+ * Zona horaria del gimnasio: La Paz, BCS (America/Mazatlan, UTC-7). Se puede
+ * cambiar con REPORTES_TZ. Cada conexión la usa como zona de su sesión, así
+ * CURRENT_DATE y los ::date cuentan el día de La Paz y no el del servidor.
+ */
+export const ZONA_HORARIA = (process.env.REPORTES_TZ || "America/Mazatlan").replace(/'/g, "");
+
 export const postgresPool = new Pool({
+  options: `-c timezone=${ZONA_HORARIA}`,
   host: getRequiredEnvironmentVariable("POSTGRES_HOST"),
   port: Number(getRequiredEnvironmentVariable("POSTGRES_PORT")),
   database: getRequiredEnvironmentVariable("POSTGRES_DB"),

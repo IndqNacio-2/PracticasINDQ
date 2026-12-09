@@ -30,6 +30,12 @@ loadEnv({ path: path.join(projectRoot, "backend", ".env") });
 loadEnv({ path: path.join(projectRoot, "backend-administrativa", ".env") });
 loadEnv({ path: path.join(projectRoot, "backend-cobro", ".env") });
 
+// Zona horaria del gimnasio: La Paz, BCS (America/Mazatlan, UTC-7). Se fija antes de
+// importar los servidores: Node la usa para "hoy" y las horas, y las conexiones a
+// PostgreSQL, para CURRENT_DATE y los ::date. Se puede cambiar con REPORTES_TZ.
+process.env.REPORTES_TZ ||= "America/Mazatlan";
+process.env.TZ = process.env.REPORTES_TZ;
+
 // Avisa a los tres servidores que NO abran su propio puerto: lo hace el gateway.
 process.env.GATEWAY_MODE = "1";
 
