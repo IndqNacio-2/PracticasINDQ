@@ -208,7 +208,7 @@ test('HTTP real aislado: reservas, cobros y KPIs requieren sesión y rol antes d
     './ticketService': {}, './reservasFlujo': {}, './validacionCliente': {}, './saludCliente': {},
     './codigoCliente': {}, './menoresCliente': {}, './permisosPersonal': permisos,
     './membresiasService': { registrarRutas() {} }, './codigosReserva': {}, './cortesiasService': { registrarRutas() {} },
-    './asistenciaService': { montarAsistencia: () => ({}) }, './accesoChecador': { accesoChecador: pass },
+    './asistenciaService': { montarAsistencia: () => ({}) }, './accesoChecador': { accesoChecador: pass }, './expedienteCliente': { registrarEvento: async () => {}, describirReserva: () => '' },
   });
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));

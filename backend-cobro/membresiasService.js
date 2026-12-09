@@ -167,6 +167,11 @@ async function registrarCompra(db, { cliente, solicitudId, membresiaId, opcionId
     VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8) RETURNING *,
     to_char(fecha_inicio, 'YYYY-MM-DD') AS inicio, to_char(fecha_fin, 'YYYY-MM-DD') AS fin`,
   [solicitudId, cliente.id, membresiaId, opcionId, JSON.stringify(condiciones), inicio, fin, pago.id])).rows[0];
+  await require('./expedienteCliente').registrarEvento(db, {
+    clienteId: cliente.id, tipo: 'membresia_comprada', referencia: pago.folio, monto, origen: 'recepcion', usuario,
+    descripcion: `Compró la membresía ${condiciones.nombre ?? ''} (${p.metodo}), vigente del ${compra.inicio} al ${compra.fin}`,
+    datos: { compraId: compra.id, pagoId: pago.id, membresiaId, opcionId, metodo: p.metodo, partes: p.pagos },
+  });
   return { compra, pago };
 }
 
@@ -174,9 +179,16 @@ function registrarRutas(app, pool, adminApi) {
   async function personal(req, res, next) {
     try {
       if (!req.headers.authorization?.startsWith('Bearer ')) return res.status(401).json({ error: 'Inicia sesión para operar membresías.' });
-      const r = await fetch(`${adminApi}/auth/me`, { headers: { Authorization: req.headers.authorization }, signal: AbortSignal.timeout(8000) });
-      if (!r.ok) return res.status(r.status === 401 ? 401 : 503).json({ error: 'No se pudo validar tu sesión.' });
-      const { user } = await r.json();
+      let user;
+      if (app.locals.validarPersonal) {
+        // Con el gateway la sesión se valida dentro del mismo proceso (sin llamada HTTP a Administración).
+        user = await app.locals.validarPersonal(req.headers.authorization);
+        if (!user) return res.status(401).json({ error: 'Tu sesión venció. Vuelve a iniciar sesión.' });
+      } else {
+        const r = await fetch(`${adminApi}/auth/me`, { headers: { Authorization: req.headers.authorization }, signal: AbortSignal.timeout(8000) });
+        if (!r.ok) return res.status(r.status === 401 ? 401 : 503).json({ error: 'No se pudo validar tu sesión.' });
+        ({ user } = await r.json());
+      }
       if (!user || !['administrador', 'recepcion'].includes(user.rol) || user.estatus !== 'activo') return res.status(403).json({ error: 'No tienes permiso para vender membresías.' });
       req.personalMembresias = user;
       next();

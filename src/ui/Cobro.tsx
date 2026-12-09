@@ -4,7 +4,7 @@ import { Drawer, Field } from './kit';
 import { fechaCorta, horaDe, money } from '../lib/format';
 
 export type MetodoPago = 'efectivo' | 'tarjeta' | 'transferencia' | 'mixto';
-/** payments solo aplica al pago mixto: la parte en efectivo y el resto con tarjeta o transferencia. */
+/** payments solo aplica al pago mixto: de 2 a 3 métodos distintos (efectivo, tarjeta, transferencia) que suman el total. */
 export interface DatosPago {
   metodoPago: MetodoPago; efectivoRecibido?: number; referencia?: string;
   payments?: { method: 'efectivo' | 'tarjeta' | 'transferencia'; amount: number }[];
@@ -14,43 +14,51 @@ const METODOS: [MetodoPago, string, IconName, string][] = [
   ['efectivo', 'Efectivo', 'dinero', 'Calcula el cambio'],
   ['tarjeta', 'Tarjeta', 'tarjeta', 'Débito o crédito en terminal'],
   ['transferencia', 'Transferencia', 'transferencia', 'Captura la referencia'],
-  ['mixto', 'Pago mixto', 'cambios', 'Parte en efectivo y el resto con tarjeta o transferencia'],
+  ['mixto', 'Varios métodos', 'cambios', 'Reparte el total entre efectivo, tarjeta y transferencia'],
 ];
 
 const redondear = (n: number) => Math.round(n * 100) / 100;
+type Parte = 'efectivo' | 'tarjeta' | 'transferencia';
+const PARTES: [Parte, string][] = [['efectivo', 'Efectivo'], ['tarjeta', 'Tarjeta'], ['transferencia', 'Transferencia']];
+const SIN_PARTES: Record<Parte, string> = { efectivo: '', tarjeta: '', transferencia: '' };
 
 /** Panel lateral de cobro: mismo flujo en Recepción, Membresías y Punto de venta. */
 export function CobroDrawer({ open, onClose, titulo, sub, total, resumen, onCobrar, extra, etiqueta = 'Cobrar', mixto = false }: {
   open: boolean; onClose: () => void; titulo: string; sub?: ReactNode; total: number; resumen: ReactNode;
   onCobrar: (p: DatosPago) => Promise<void>; extra?: ReactNode; etiqueta?: string;
-  /** Muestra la opción de pago mixto (efectivo + tarjeta o transferencia). */
+  /** Muestra la opción de pagar con varios métodos (2 o 3 entre efectivo, tarjeta y transferencia). */
   mixto?: boolean;
 }) {
   const [metodo, setMetodo] = useState<MetodoPago>('efectivo');
   const [recibido, setRecibido] = useState('');
   const [ref, setRef] = useState('');
-  const [parteEf, setParteEf] = useState('');
-  const [resto, setResto] = useState<'tarjeta' | 'transferencia'>('tarjeta');
+  const [partes, setPartes] = useState<Record<Parte, string>>(SIN_PARTES);
   const [err, setErr] = useState('');
   const [cobrando, setCobrando] = useState(false);
-  useEffect(() => { if (open) { setMetodo('efectivo'); setRecibido(''); setRef(''); setParteEf(''); setResto('tarjeta'); setErr(''); } }, [open]);
+  useEffect(() => { if (open) { setMetodo('efectivo'); setRecibido(''); setRef(''); setPartes(SIN_PARTES); setErr(''); } }, [open]);
 
   const rec = Number(recibido || 0);
-  const ef = redondear(Number(parteEf || 0));
-  const restante = redondear(total - ef);
+  const monto = (k: Parte) => redondear(Number(partes[k] || 0));
+  const ef = monto('efectivo');
+  const repartido = redondear(PARTES.reduce((t, [k]) => t + monto(k), 0));
+  const restante = redondear(total - repartido);
+  const usadas = PARTES.filter(([k]) => monto(k) > 0).map(([k]) => k);
+  /** Llena un método con lo que falta por repartir. */
+  const completar = (k: Parte) => { setPartes((x) => ({ ...x, [k]: String(redondear(monto(k) + restante)) })); setErr(''); };
   // En efectivo el cambio es sobre el total; en mixto, sobre la parte en efectivo.
-  const conEfectivo = metodo === 'efectivo' || metodo === 'mixto';
+  const conEfectivo = metodo === 'efectivo' || (metodo === 'mixto' && ef > 0);
   const cambio = rec - (metodo === 'mixto' ? ef : total);
   const cobrar = async () => {
     if (metodo === 'efectivo' && rec < total) { setErr(`El efectivo no alcanza: faltan ${money(total - rec)}.`); return; }
     if (metodo === 'mixto') {
-      if (!(ef > 0) || !(restante > 0)) { setErr(`La parte en efectivo debe ser mayor a $0 y menor a ${money(total)}.`); return; }
-      if (rec < ef) { setErr(`El efectivo recibido no cubre la parte en efectivo: faltan ${money(ef - rec)}.`); return; }
+      if (usadas.length < 2) { setErr('Captura el importe de al menos dos métodos de pago.'); return; }
+      if (restante !== 0) { setErr(restante > 0 ? `Faltan ${money(restante)} por repartir.` : `Te pasaste por ${money(-restante)}: la suma debe ser ${money(total)}.`); return; }
+      if (ef > 0 && rec < ef) { setErr(`El efectivo recibido no cubre la parte en efectivo: faltan ${money(ef - rec)}.`); return; }
     }
     setCobrando(true);
     try {
       await onCobrar(metodo === 'mixto'
-        ? { metodoPago: 'mixto', efectivoRecibido: rec, payments: [{ method: 'efectivo', amount: ef }, { method: resto, amount: restante }], ...(resto === 'transferencia' ? { referencia: ref.trim() } : {}) }
+        ? { metodoPago: 'mixto', ...(ef > 0 ? { efectivoRecibido: rec } : {}), payments: usadas.map((k) => ({ method: k, amount: monto(k) })), ...(usadas.includes('transferencia') ? { referencia: ref.trim() } : {}) }
         : { metodoPago: metodo, ...(metodo === 'efectivo' ? { efectivoRecibido: rec } : {}), ...(metodo === 'transferencia' ? { referencia: ref.trim() } : {}) });
     } finally { setCobrando(false); }
   };
@@ -88,22 +96,26 @@ export function CobroDrawer({ open, onClose, titulo, sub, total, resumen, onCobr
         {metodo === 'tarjeta' && <p className="shint" style={{ margin: '0 0 14px' }}>Cobra en la terminal y confirma cuando el pago sea aprobado.</p>}
         {metodo === 'mixto' && (
           <>
-            <Field label="Parte en efectivo" req>
-              <div className="money big"><span>$</span><input inputMode="decimal" placeholder="0" value={parteEf} onChange={(e) => { setParteEf(e.target.value.replace(/[^\d.]/g, '')); setErr(''); }} /></div>
-            </Field>
-            <Field label={`Resto (${money(restante > 0 ? restante : 0)}) con`} req>
-              <div className="seg" style={{ flexDirection: 'row', width: '100%' }}>
-                {(['tarjeta', 'transferencia'] as const).map((m) => (
-                  <button type="button" key={m} className={resto === m ? 'on' : ''} onClick={() => setResto(m)} style={{ width: '50%' }}>{m === 'tarjeta' ? 'Tarjeta' : 'Transferencia'}</button>
-                ))}
-              </div>
-            </Field>
-            {resto === 'transferencia' && <Field label="Referencia" opt><input value={ref} placeholder="Ej. 0042 3381" onChange={(e) => setRef(e.target.value)} /></Field>}
-            <Field label="Efectivo recibido" req error={err} last>
-              <div className="money big"><span>$</span><input inputMode="decimal" placeholder={parteEf || '0'} value={recibido} onChange={(e) => { setRecibido(e.target.value.replace(/[^\d.]/g, '')); setErr(''); }} /></div>
-              {ef > 0 && <div className="nu-quick">{[ef, 100, 200, 500, 1000].filter((v, i, a) => v >= ef && a.indexOf(v) === i).slice(0, 4).map((v) => (
-                <button type="button" key={v} onClick={() => { setRecibido(String(v)); setErr(''); }}>{v === ef ? 'Exacto' : money(v)}</button>))}</div>}
-            </Field>
+            {PARTES.map(([k, l]) => (
+              <Field key={k} label={l}>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <div className="money big" style={{ flex: 1 }}><span>$</span><input inputMode="decimal" placeholder="0" aria-label={`Importe con ${l.toLowerCase()}`} value={partes[k]}
+                    onChange={(e) => { setPartes((x) => ({ ...x, [k]: e.target.value.replace(/[^\d.]/g, '') })); setErr(''); }} /></div>
+                  {restante > 0 && <button type="button" className="btn line sm" onClick={() => completar(k)}>+ {money(restante)}</button>}
+                </div>
+              </Field>
+            ))}
+            <p className="shint" style={{ margin: '-4px 0 14px', color: restante === 0 ? 'var(--ok)' : restante < 0 ? 'var(--bad)' : undefined }}>
+              {restante === 0 ? `Repartido completo: ${money(total)}.` : restante > 0 ? `Falta por repartir: ${money(restante)} de ${money(total)}.` : `Te pasaste por ${money(-restante)}.`}</p>
+            {monto('transferencia') > 0 && <Field label="Referencia de la transferencia" opt><input value={ref} placeholder="Ej. 0042 3381" onChange={(e) => setRef(e.target.value)} /></Field>}
+            {ef > 0 && (
+              <Field label="Efectivo recibido" req last>
+                <div className="money big"><span>$</span><input inputMode="decimal" placeholder={String(ef)} value={recibido} onChange={(e) => { setRecibido(e.target.value.replace(/[^\d.]/g, '')); setErr(''); }} /></div>
+                <div className="nu-quick">{[ef, 100, 200, 500, 1000].filter((v, i, a) => v >= ef && a.indexOf(v) === i).slice(0, 4).map((v) => (
+                  <button type="button" key={v} onClick={() => { setRecibido(String(v)); setErr(''); }}>{v === ef ? 'Exacto' : money(v)}</button>))}</div>
+              </Field>
+            )}
+            {err && <div className="msg" style={{ display: 'block', color: 'var(--bad)', fontSize: 13, margin: '-4px 0 14px' }}>{err}</div>}
           </>
         )}
       </div>

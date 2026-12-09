@@ -179,3 +179,7 @@
 .nu-den1 td input:focus{border-color:var(--accent)}
 @media (max-width:1200px){.nu-rc{grid-template-columns:1fr 1fr}.nu-rc>:last-child{grid-column:1/-1}}
 @media (max-width:760px){.nu-rc{grid-template-columns:1fr}}
+
+/* Campos de dinero dentro de formularios: .fld input pisaba el espacio del signo $. */
+.fld .money span{left:14px;font-size:15px;pointer-events:none}
+.fld .money input{padding-left:30px}

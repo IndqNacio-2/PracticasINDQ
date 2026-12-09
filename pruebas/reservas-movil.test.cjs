@@ -46,7 +46,7 @@ async function conServidor(fn, { conGateway = true } = {}) {
   const cobro = {
     async listar(id) { llamadas.push(['listar', id]); return [reservaCobro(), reservaCobro({ id: 40, fecha: fecha(-3), status: 'asistido' })]; },
     async obtener(id, r) { llamadas.push(['obtener', id, r]); return r === 41 ? reservaCobro() : null; },
-    async crear(cliente, horario) { llamadas.push(['crear', cliente, horario]);
+    async crear(cliente, horario, extra) { llamadas.push(['crear', cliente, horario, extra]);
       return cliente.id === 9 ? { status: 403, body: { error: 'No asististe a una clase reservada.' } }
         : { status: 201, body: { mensaje: 'Reservación confirmada. Código: NU-12345.', reservacion: reservaCobro() } }; },
     async cancelar(id, r) { llamadas.push(['cancelar', id, r]); return { status: 200, body: { mensaje: 'Reservación cancelada.', reservacion: reservaCobro({ status: 'cancelado' }) } }; },
@@ -187,4 +187,14 @@ test('invitado: sin invitaciones no se registra a nadie; el invitado no puede se
   assert.equal(st, 400);
   [st, d] = await pedir('GET', '/invitaciones?fecha=' + fecha(1));
   assert.equal(st, 200); assert.equal(d.disponibles, 1); assert.equal(d.membresias[0].total, 2);
+}));
+
+test('reservar con cortesía desde la app: el código se normaliza y llega a Cobro; formato inválido se rechaza', () => conServidor(async ({ pedir, llamadas }) => {
+  const [st] = await pedir('POST', '/reservaciones', { idHorario: H1, cortesia: ' ct-abc234 ' });
+  assert.equal(st, 201);
+  assert.deepEqual(plano(llamadas.find((l) => l[0] === 'crear')[3]), { cortesia: 'CT-ABC234' });
+  assert.equal((await pedir('POST', '/reservaciones', { idHorario: H1, cortesia: 'CT-12' }))[0], 400);
+  const [st2] = await pedir('POST', '/reservaciones', { idHorario: H1 });
+  assert.equal(st2, 201);
+  assert.equal(llamadas.filter((l) => l[0] === 'crear').at(-1)[3], undefined, 'sin cortesía no se envía');
 }));

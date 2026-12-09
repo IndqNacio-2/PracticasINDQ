@@ -84,9 +84,9 @@ export function validateSaleInput(body: unknown): {
     });
   }
 
-  // Referencia de la transferencia, cuando se cobra asi.
+  // Numero de transaccion de la tarjeta y/o la transferencia (para cotejar el corte de caja).
   const transferRef =
-    data.transferRef === undefined ? undefined : String(data.transferRef).trim();
+    data.transferRef === undefined ? undefined : String(data.transferRef).trim().slice(0, 60) || undefined;
 
   // La identidad se asigna exclusivamente con el token en la ruta.
   const registeredBy = '';

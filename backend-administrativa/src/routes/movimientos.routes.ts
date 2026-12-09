@@ -11,7 +11,8 @@ router.use(requireAuth);
 // Administrador y vendedor trabajan sobre el mismo inventario.
 const acceso = requireRole('administrador', 'vendedor');
 
-const TIPOS = ['entrada', 'salida', 'merma'] as const;
+// Las ventas solo salen del punto de venta: aquí se registran entradas y mermas/ajustes.
+const TIPOS = ['entrada', 'merma'] as const;
 
 // Nombre de quien registró: ventas y mermas guardan el id del usuario (MongoDB).
 async function nombresDeUsuarios(valores: string[]): Promise<Map<string, string>> {
@@ -62,7 +63,9 @@ router.get('/', acceso, asyncHandler(async (req, res) => {
               FROM webpontoventa.waste_records w JOIN webpontoventa.products p ON p.id = w.product_id
          ) t
          WHERE t.created_at >= $2::date
-         ORDER BY t.created_at DESC, t.id DESC LIMIT $1`, [limit, desde]);
+           -- Solo el administrador ve las ventas del punto de venta; los demás, los movimientos de este módulo.
+           AND ($3::boolean OR t.origen <> 'venta')
+         ORDER BY t.created_at DESC, t.id DESC LIMIT $1`, [limit, desde, req.auth!.rol === 'administrador']);
     const nombres = await nombresDeUsuarios(r.rows.map((x: any) => String(x.registered_by ?? '')));
     res.json(r.rows.map((x: any) => aMovimiento(x, nombres)));
 }));
@@ -75,7 +78,7 @@ router.post('/', acceso, asyncHandler(async (req, res) => {
     if (!Number.isInteger(idProducto) || idProducto <= 0 || !TIPOS.includes(tipo) ||
         !Number.isInteger(cantidad) || cantidad <= 0) {
         return res.status(400).json({
-            error: 'Producto, tipo válido (entrada, salida o merma) y cantidad entera mayor a 0 son obligatorios',
+            error: 'Producto, tipo válido (entrada o merma) y cantidad entera mayor a 0 son obligatorios. Las ventas se registran en el punto de venta.',
         });
     }
     const delta = tipo === 'entrada' ? cantidad : -cantidad;
@@ -94,13 +97,15 @@ router.post('/', acceso, asyncHandler(async (req, res) => {
                 error: e.rowCount ? 'Stock insuficiente para este movimiento' : 'Producto no encontrado',
             });
         }
+        // Quién registra: el id del usuario de la sesión (se muestra con su nombre en "Registró").
         const m = await cx.query(
-            `INSERT INTO webpontoventa.inventory_movements (product_id, type, quantity, reason)
-             VALUES ($1,$2,$3,$4) RETURNING *`,
-            [idProducto, tipo, cantidad, typeof motivo === 'string' ? motivo.slice(0, 300) : '']);
+            `INSERT INTO webpontoventa.inventory_movements (product_id, type, quantity, reason, registered_by)
+             VALUES ($1,$2,$3,$4,$5) RETURNING *`,
+            [idProducto, tipo, cantidad, typeof motivo === 'string' ? motivo.slice(0, 300) : '', req.auth!.id]);
         await cx.query('COMMIT');
+        const nombres = await nombresDeUsuarios([req.auth!.id]);
         res.status(201).json({
-            movimiento: aMovimiento({ ...m.rows[0], nombre: u.rows[0].name }),
+            movimiento: aMovimiento({ ...m.rows[0], nombre: u.rows[0].name }, nombres),
             producto: aProducto(u.rows[0]),
         });
     } catch (err) {

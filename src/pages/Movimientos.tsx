@@ -11,6 +11,8 @@ const TY = { in: 'Entrada', sale: 'Venta', loss: 'Merma o ajuste' } as const;
 export default function Movimientos() {
   const yo = useSesion();
   const editable = yo.rol !== 'recepcion';
+  // Solo el administrador ve las ventas del punto de venta; los demás ven los movimientos de este módulo.
+  const esAdmin = yo.rol === 'administrador';
   const { data, error, loading, recargar } = useCarga(async () => {
     const [movs, productos] = await Promise.all([admin.get<Movimiento[]>('/movimientos?limit=2000'), admin.get<Producto[]>('/productos')]);
     return { movs, productos };
@@ -26,12 +28,13 @@ export default function Movimientos() {
   const conStock = useMemo(() => {
     const actual = new Map(P.map((p) => [p.idProducto, p.stock]));
     return (data?.movs ?? []).map((m) => {
-      const t = tipoMov(m), after = m.idProducto ? actual.get(m.idProducto) ?? null : null;
+      // Sin las ventas no se puede reconstruir el stock histórico: solo el administrador lo ve.
+      const t = tipoMov(m), after = esAdmin && m.idProducto ? actual.get(m.idProducto) ?? null : null;
       const before = after === null ? null : after - (t === 'in' ? m.cantidad : -m.cantidad);
       if (m.idProducto && before !== null) actual.set(m.idProducto, before);
       return { ...m, t, before, after };
     });
-  }, [data, P]);
+  }, [data, P, esAdmin]);
 
   const t0 = new Date(); t0.setHours(0, 0, 0, 0);
   const enRango = (d: Date) => per === 'today' ? d >= t0 : per === '7' ? d >= new Date(t0.getTime() - 6 * 864e5) : per === 'month' ? d >= new Date(t0.getFullYear(), t0.getMonth(), 1) : true;
@@ -46,8 +49,10 @@ export default function Movimientos() {
       <Kpis items={[
         { label: 'Movimientos en el periodo', value: R.length, tono: 'blue', icon: 'movimientos' },
         { label: 'Unidades que entraron', value: suma('in'), tono: 'ok', icon: 'flechaArriba' },
-        { label: 'Unidades vendidas', value: suma('sale'), tono: 'accent', icon: 'flechaAbajo' },
-        { label: 'Ingresos por ventas', value: money(suma('sale', (m) => m.cantidad * (m.precioUnitario ?? P.find((p) => p.idProducto === m.idProducto)?.precio ?? 0))), tono: 'purple', icon: 'dinero' },
+        ...(esAdmin ? [
+          { label: 'Unidades vendidas', value: suma('sale'), tono: 'accent' as const, icon: 'flechaAbajo' as const },
+          { label: 'Ingresos por ventas', value: money(suma('sale', (m) => m.cantidad * (m.precioUnitario ?? P.find((p) => p.idProducto === m.idProducto)?.precio ?? 0))), tono: 'purple' as const, icon: 'dinero' as const },
+        ] : []),
         { label: 'Unidades en merma o ajuste', value: suma('loss'), tono: 'bad', icon: 'alerta' },
       ]} />
       <SecHead title="Historial de movimientos">
@@ -55,7 +60,7 @@ export default function Movimientos() {
         <Periodo style={{ marginLeft: 'auto', borderLeft: 'none' }} value={per} onChange={(v) => { setPer(v); setN(20); }} opciones={[['today', 'Hoy'], ['7', '7 días'], ['month', 'Este mes'], ['all', 'Todo']]} />
       </SecHead>
       <div className="tabrow">
-        <Tabs value={tab} onChange={(v) => { setTab(v); setN(20); }} tabs={[['all', 'Todos', Q.length], ['in', 'Entradas', Q.filter((m) => m.t === 'in').length], ['sale', 'Ventas', Q.filter((m) => m.t === 'sale').length], ['loss', 'Mermas y ajustes', Q.filter((m) => m.t === 'loss').length]]} />
+        <Tabs value={tab} onChange={(v) => { setTab(v); setN(20); }} tabs={[['all', 'Todos', Q.length], ['in', 'Entradas', Q.filter((m) => m.t === 'in').length], ...(esAdmin ? [['sale', 'Ventas', Q.filter((m) => m.t === 'sale').length] as ['sale', string, number]] : []), ['loss', 'Mermas y ajustes', Q.filter((m) => m.t === 'loss').length]]} />
         {editable && <button className="btn acc" style={{ marginLeft: 'auto' }} onClick={() => setMov(true)}><Icon n="mas" w={2.4} />Registrar movimiento</button>}
       </div>
       {error && <ErrorBox mensaje={error} onRetry={recargar} />}

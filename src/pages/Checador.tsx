@@ -5,7 +5,7 @@ import { Icon } from '../ui/Icon';
 import { Avatar } from '../ui/kit';
 
 interface Persona { tipo: string; codigo: string; nombre: string; rol: string | null; marcoHoy: boolean; ultimaMarcaHoy: string | null; siguienteTipo: 'entrada' | 'salida' }
-interface Marca { _id: number; codigo: string; nombre: string; tipo: 'entrada' | 'salida'; estado: string | null; fecha: string }
+interface Marca { _id: number; codigo: string; nombre: string; tipo: 'entrada' | 'salida'; estado: string | null; automatica?: boolean; fecha: string; horaInicio?: string | null }
 
 const ESTADO: Record<string, [string, string]> = { puntual: ['Puntual', 'st-asis'], retardo: ['Retardo', 'st-noas'], inasistencia: ['Falta', 'st-canc'], sin_turno: ['Sin turno', 'st-pend'] };
 
@@ -42,7 +42,11 @@ export default function Checador() {
     setCargando(true);
     try {
       const m = await cobro.post<Marca>('/asistencia/marcar', { codigo: persona.codigo });
-      setMsg({ ok: true, t: m.tipo === 'entrada' ? `¡Bienvenido, ${persona.nombre.split(' ')[0]}!` : `¡Hasta pronto, ${persona.nombre.split(' ')[0]}!`, d: `${m.tipo === 'entrada' ? 'Entrada' : 'Salida'} registrada a las ${horaDe(m.fecha)}.` });
+      // Personal: la primera entrada del día se evalúa contra su primera clase o la entrada del local.
+      const evaluacion = m.estado === 'retardo' ? ` Llegada con retardo${m.horaInicio ? ` (tu hora era ${horaDe(m.horaInicio)})` : ''}.`
+        : m.estado === 'inasistencia' ? ` Se registra como falta: pasó el tiempo de tolerancia${m.horaInicio ? ` (tu hora era ${horaDe(m.horaInicio)})` : ''}.`
+          : m.estado === 'puntual' ? ' Llegada puntual.' : '';
+      setMsg({ ok: m.estado !== 'inasistencia', t: m.tipo === 'entrada' ? `¡Bienvenido, ${persona.nombre.split(' ')[0]}!` : `¡Hasta pronto, ${persona.nombre.split(' ')[0]}!`, d: `${m.tipo === 'entrada' ? 'Entrada' : 'Salida'} registrada a las ${horaDe(m.fecha)}.${evaluacion}` });
       setHistorial((h) => [m, ...h].slice(0, 10));
       setPersona({ ...persona, siguienteTipo: m.tipo === 'entrada' ? 'salida' : 'entrada', marcoHoy: true });
       reiniciar(6000);
@@ -77,7 +81,7 @@ export default function Checador() {
               <div className="lbl">Últimos registros</div>
               {historial.slice(0, 5).map((m) => (
                 <div className="tpi" key={m._id}><span className="rk"><Icon n={m.tipo === 'entrada' ? 'flechaDer' : 'salir'} /></span>
-                  <div><b style={{ textTransform: 'capitalize' }}>{m.tipo}</b><small>{fechaRelativa(m.fecha)} · {horaDe(m.fecha)}</small></div>
+                  <div><b style={{ textTransform: 'capitalize' }}>{m.automatica ? 'No checó a tiempo' : m.tipo}</b><small>{fechaRelativa(m.fecha)} · {horaDe(m.fecha)}</small></div>
                   <div className="qn">{m.estado && ESTADO[m.estado] ? <span className={`pill ${ESTADO[m.estado][1]}`}>{ESTADO[m.estado][0]}</span> : null}</div></div>
               ))}
             </div>

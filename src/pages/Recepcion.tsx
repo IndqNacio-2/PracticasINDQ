@@ -45,8 +45,8 @@ export default function Recepcion() {
 
   const buscar = async (valor = codigo) => {
     const c = valor.trim().toUpperCase().replace(/\s+/g, '');
-    const m = /^(NU|PQ|AP)-?(\d{5})$/.exec(c) ?? /^(RSV)-?([A-Z0-9]{6})$/.exec(c);
-    if (!m) { setCodErr('Escribe un código con el formato NU-12345 (clase por pagar), PQ-12345 (clase con membresía) o AP-12345 (membresía apartada).'); return; }
+    const m = /^(NU|PQ|CO|IN|AP)-?(\d{5})$/.exec(c) ?? /^(RSV)-?([A-Z0-9]{6})$/.exec(c);
+    if (!m) { setCodErr('Escribe un código con el formato NU-12345 (clase por pagar), PQ-12345 (clase con membresía), CO-12345 (cortesía), IN-12345 (invitado) o AP-12345 (membresía apartada).'); return; }
     const cod = `${m[1]}-${m[2]}`;
     setCodigo(cod); setCodErr(''); setBuscando(true); setHallazgo(null);
     try {

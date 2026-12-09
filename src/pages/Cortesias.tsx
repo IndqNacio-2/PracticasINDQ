@@ -41,9 +41,25 @@ export default function Cortesias() {
   const usadasMes = todas.filter((c) => c.fechaUso && new Date(c.fechaUso).getMonth() === t0.getMonth() && new Date(c.fechaUso).getFullYear() === t0.getFullYear()).length;
   const porVencer = todas.filter((c) => c.estado === 'disponible' && (deClave(c.vigenteHasta).getTime() - t0.getTime()) / 864e5 <= 7).length;
 
+  // navigator.clipboard solo existe en https o localhost; por http (p. ej. la IP del servidor)
+  // se copia con un textarea temporal y execCommand('copy').
+  const copiarAlPortapapeles = async (texto: string) => {
+    if (window.isSecureContext && navigator.clipboard) {
+      try { await navigator.clipboard.writeText(texto); return true; } catch { /* se intenta el método alterno */ }
+    }
+    const area = document.createElement('textarea');
+    area.value = texto;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.top = '-1000px';
+    document.body.appendChild(area);
+    area.select();
+    try { return document.execCommand('copy'); } catch { return false; } finally { document.body.removeChild(area); }
+  };
+
   const copiar = async (texto: string) => {
-    try { await navigator.clipboard.writeText(texto); toast('Copiado', texto.length > 20 ? 'Se copiaron los códigos.' : `${texto} está en el portapapeles.`); }
-    catch { toast('No se pudo copiar', 'Selecciona el código y cópialo manualmente.', 'error'); }
+    if (await copiarAlPortapapeles(texto)) toast('Copiado', texto.length > 20 ? 'Se copiaron los códigos.' : `${texto} está en el portapapeles.`);
+    else toast('No se pudo copiar', 'Selecciona el código y cópialo manualmente.', 'error');
   };
 
   const emitir = async () => {
