@@ -44,13 +44,16 @@ const app = express();
 app.use(cors()); //permite que react hable con este backend
 app.use(express.json());
 app.use('/api/clientes', accesoClientes);
+// El vendedor consulta y registra clientes, pero no los modifica ni da de baja (administrador y recepción sí).
+app.use('/api/clientes', (req, res, next) => (req.personal?.rol === 'vendedor' && ['PATCH', 'PUT', 'DELETE'].includes(req.method)
+  ? res.status(403).json({ error: 'El punto de venta solo puede consultar y registrar clientes. Pide a recepción o a un administrador que haga el cambio.' }) : next()));
 app.use(['/api/reservas', '/api/cobros', '/api/kpis'], accesoReservasCobros);
 
 // El panel administrativo se sirve por este mismo gateway (monto /admin/api) en
 // el mismo puerto 3000 que este backend de cobro, por lo que la llamada es
 // interna y no atraviesa el navegador. Cada POST /api/reservas consulta estos
 // horarios para garantizar que la clase + hora elegida existe de verdad.
-const ADMIN_API = process.env.ADMIN_API_URL ?? 'http://localhost:3000/admin/api';
+const ADMIN_API = process.env.ADMIN_API_URL ?? 'http://127.0.0.1:3000/admin/api';
 
 // Conexion con PostgreSQL /////////////////////////////////////
 const pool = new Pool({
@@ -224,6 +227,7 @@ const marcarInasistencias = async (db = pool) => {
 
 // PQ: reserva cubierta por paquete; NU: reserva sin cobertura. CLI no cambia.
 const { normalizarCodigoReserva, generarCodigoReserva } = require('./codigosReserva');
+const expediente = require('./expedienteCliente');
 
 /*
  * Busca en administrativa el horario activo de una fecha (por id o por
@@ -302,7 +306,7 @@ app.get('/api/reservas', async (req, res) => {
 app.get('/api/reservas/codigo/:codigo', async (req, res) => {
   const codigo = normalizarCodigoReserva(req.params.codigo);
   if (!codigo) {
-    return res.status(400).json({ error: 'Código inválido. Usa NU-XXXXX, PQ-XXXXX o un código histórico RSV-XXXXXX.' });
+    return res.status(400).json({ error: 'Código inválido. Usa NU-XXXXX, PQ-XXXXX, CO-XXXXX, IN-XXXXX o un código histórico RSV-XXXXXX.' });
   }
   await marcarInasistencias();
   const reserva = (
@@ -590,7 +594,7 @@ const crearReserva = async (req, res) => {
       ? await membresiasService.buscarCobertura(conexion, clienteId, claseReal.idClase, fecha) : null;
     if (cobertura || invitacion || cortesia) precioFinal = 0;
     // Código de reserva que el cliente presenta en recepción para pagar.
-    const codigo = await generarCodigoReserva(conexion, Boolean(cobertura || invitacion || cortesia));
+    const codigo = await generarCodigoReserva(conexion, cortesia ? 'CO' : invitacion ? 'IN' : cobertura ? 'PQ' : 'NU');
     let nueva = (await conexion.query(
       `INSERT INTO webcobro.reservas
          (cliente, tipo, clase, hora, estado, precio, fecha, horario_id, estado_cupo, codigo, origen, cliente_id, hora_fin)
@@ -617,6 +621,11 @@ const crearReserva = async (req, res) => {
         WHERE id = $1 RETURNING ${COLUMNAS_RESERVA}`, [nueva.id, cortesia.id, claseReal.idClase])).rows[0];
     }
 
+    await expediente.registrarEvento(conexion, {
+      clienteId: nueva.clienteId, tipo: 'reserva_creada', referencia: nueva.codigo, origen, usuario: req.personal?.id ?? null,
+      descripcion: `Reservó ${expediente.describirReserva(nueva)}${invitacion ? ` como invitado de ${nueva.invitadoPorNombre}` : cortesia ? ` con la cortesía ${cortesia.codigo}` : cobertura ? ' con su membresía' : ''}${estadoCupo === 'espera' ? ' (lista de espera)' : ''}`,
+      monto: nueva.price, datos: { reservaId: nueva.id, horarioId: nueva.horarioId, cupo: estadoCupo, invitadoPor: invitadoPor ?? null, cortesia: cortesia?.codigo ?? null },
+    });
     await conexion.query('COMMIT');
     const detalle = invitacion
       ? ` Invitación de ${nueva.invitadoPorNombre}: le quedan ${invitacion.disponibles - 1} este mes.`
@@ -832,6 +841,14 @@ const actualizarReserva = async (req, res) => {
       promovida = await promoverListaEspera(conexion, existente.horarioId);
     }
 
+    if (status === 'cancelado' || status === 'asistido') {
+      await expediente.registrarEvento(conexion, {
+        clienteId: actualizada.clienteId, tipo: status === 'cancelado' ? 'reserva_cancelada' : 'asistencia_clase',
+        referencia: actualizada.codigo, origen: req.personal ? 'recepcion' : 'app', usuario: req.personal?.id ?? null,
+        descripcion: `${status === 'cancelado' ? 'Canceló' : 'Asistió a'} ${expediente.describirReserva(actualizada)}`,
+        datos: { reservaId: actualizada.id, estadoAnterior: existente.status },
+      });
+    }
     await conexion.query('COMMIT');
     const sinReembolso = existente.status === 'pagado' ? ' El pago no se reembolsa.' : '';
     res.json({
@@ -988,6 +1005,12 @@ const reagendarReserva = async (req, res) => {
       promovida = await promoverListaEspera(conexion, bloqueada.horarioId);
     }
 
+    await expediente.registrarEvento(conexion, {
+      clienteId: reagendada.clienteId, tipo: 'reserva_reagendada', referencia: reagendada.codigo,
+      origen: req.personal ? 'recepcion' : 'app', usuario: req.personal?.id ?? null,
+      descripcion: `Reagendó ${reagendada.class} del ${bloqueada.fecha} a las ${bloqueada.time} al ${reagendada.fecha} a las ${reagendada.time}`,
+      datos: { reservaId: reagendada.id, de: { fecha: bloqueada.fecha, hora: bloqueada.time, horarioId: bloqueada.horarioId }, a: { fecha: reagendada.fecha, hora: reagendada.time, horarioId: reagendada.horarioId } },
+    });
     await conexion.query('COMMIT');
     res.json({
       mensaje: `Reservación reagendada sin costo al ${reagendada.fecha} a las ${reagendada.time}. Ya no se podrá volver a reagendar.`,
@@ -1389,6 +1412,11 @@ app.post('/api/cobros', async (req, res) => {
       )
     ).rows[0];
 
+    await expediente.registrarEvento(conexion, {
+      clienteId: reserva.cliente_id, tipo: 'pago_clase', referencia: nuevoPago.folio, monto: nuevoPago.monto, origen: 'recepcion', usuario,
+      descripcion: `Pagó ${reservaPagada.class} del ${reservaPagada.fecha} a las ${reservaPagada.time} (${nuevoPago.metodo_pago})`,
+      datos: { pagoId: nuevoPago.id, reservaId: reserva.id, codigoReserva: reservaPagada.codigo, metodo: nuevoPago.metodo_pago, partes: mixto?.pagos ?? null },
+    });
     await conexion.query('COMMIT');
 
     const fechaPago = new Date(nuevoPago.creado_en);
@@ -1517,8 +1545,10 @@ app.locals.reservasMovil = {
     return decorarReserva(await reservaDelCliente(clienteId, id));
   },
   // cliente = { id, nombre }; horario = { idHorario, nombreClase, horaInicio, fecha } (de administrativa)
-  crear: (cliente, horario) => ejecutar(crearReserva, { body: {
+  // extra = { cortesia: 'CT-XXXXXX' } para reservar con un código de cortesía.
+  crear: (cliente, horario, extra = {}) => ejecutar(crearReserva, { body: {
     client: cliente.nombre, type: 'cliente', clienteId: cliente.id, origen: 'app',
+    ...(extra?.cortesia ? { cortesia: extra.cortesia } : {}),
     class: horario.nombreClase, time: horario.horaInicio, fecha: horario.fecha, horarioId: horario.idHorario,
   } }),
   async cancelar(clienteId, id) {
@@ -1547,6 +1577,10 @@ app.locals.reservasMovil = {
       if (motivoNoConfirmar) { await conexion.query('ROLLBACK'); return { status: 409, body: { error: motivoNoConfirmar } }; }
       const actualizada = (await conexion.query(`UPDATE webcobro.reservas SET confirmada_cliente_en = NOW()
         WHERE id = $1 RETURNING ${COLUMNAS_RESERVA}`, [id])).rows[0];
+      await expediente.registrarEvento(conexion, {
+        clienteId, tipo: 'asistencia_confirmada', referencia: actualizada.codigo, origen: 'app',
+        descripcion: `Confirmó desde la app que asistirá a ${expediente.describirReserva(actualizada)}`, datos: { reservaId: actualizada.id },
+      });
       await conexion.query('COMMIT');
       return { status: 200, body: { mensaje: 'Asistencia confirmada. ¡Te esperamos!', reservacion: decorarReserva(actualizada) } };
     } catch (error) { await conexion.query('ROLLBACK'); throw error; }
@@ -1558,15 +1592,19 @@ app.get('/api/checador/acceso', accesoChecador, (_req, res) => res.json({ autori
 app.use('/api/asistencia', accesoChecador);
 const asistencia = montarAsistencia(app, pool, {
   turnosHabilitados: process.env.ASISTENCIA_TURNOS_HABILITADOS === 'true',
+  faltasAutomaticas: process.env.ASISTENCIA_FALTAS_AUTOMATICAS === 'true',
 });
-if (process.env.ASISTENCIA_TURNOS_HABILITADOS === 'true' &&
-    process.env.ASISTENCIA_FALTAS_AUTOMATICAS === 'true') {
+// Cada minuto: faltas automáticas del personal que no checó (entrenadores, recepción y punto de venta).
+if (asistencia.registrarInasistencias) {
   let revisando = false;
   const timer = setInterval(async () => {
     if (revisando) return;
     revisando = true;
-    try { await asistencia.registrarInasistencias(); }
-    catch (error) { console.error('Revisión de inasistencias:', error.message); }
+    try {
+      const n = await asistencia.registrarInasistencias();
+      if (n > 0) console.log(`Faltas del personal registradas: ${n}`);
+    }
+    catch (error) { console.error('Revisión de faltas del personal:', error.message); }
     finally { revisando = false; }
   }, 60000);
   timer.unref();
@@ -1607,6 +1645,35 @@ const aplicarEsquema = async () => {
     await consultaOriginal(fs.readFileSync(path.join(__dirname, 'db', 'caja-invitaciones.sql'), 'utf8'));
   } catch (error) {
     console.error('No se pudo aplicar db/caja-invitaciones.sql:', error.message);
+  }
+  // Retardos y faltas del personal en el checador, horario del local y quién registra movimientos de inventario.
+  try {
+    await consultaOriginal(fs.readFileSync(path.join(__dirname, 'db', 'checador-personal.sql'), 'utf8'));
+  } catch (error) {
+    console.error('No se pudo aplicar db/checador-personal.sql:', error.message);
+  }
+  // Expediente del cliente (bitácora de reservaciones, accesos, pagos y membresías).
+  try {
+    await consultaOriginal(fs.readFileSync(path.join(__dirname, 'db', 'cliente-eventos.sql'), 'utf8'));
+  } catch (error) {
+    console.error('No se pudo aplicar db/cliente-eventos.sql:', error.message);
+  }
+  // Pago con varios métodos en recepción (webcobro.pagos.pagos) y en el punto de venta
+  // (webpontoventa.sales.payments). Solo se aplican si todavía falta la columna.
+  for (const [esquema, tabla, columna, archivo] of [
+    ['webcobro', 'pagos', 'pagos', path.join(__dirname, 'db', 'pagos-mixtos.sql')],
+    ['webpontoventa', 'sales', 'payments', path.join(__dirname, '..', 'backend', 'db', 'pagos-mixtos.sql')],
+  ]) {
+    try {
+      const falta = (await consultaOriginal(`SELECT to_regclass('${esquema}.${tabla}') IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM information_schema.columns WHERE table_schema = '${esquema}' AND table_name = '${tabla}' AND column_name = '${columna}') AS falta`)).rows[0]?.falta;
+      if (falta) {
+        await consultaOriginal(fs.readFileSync(archivo, 'utf8'));
+        console.log(`Pagos con varios métodos habilitados en ${esquema}.${tabla}.`);
+      }
+    } catch (error) {
+      console.error(`No se pudo habilitar el pago con varios métodos en ${esquema}.${tabla}:`, error.message);
+    }
   }
 };
 

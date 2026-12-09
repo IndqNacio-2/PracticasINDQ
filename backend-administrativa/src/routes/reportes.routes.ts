@@ -2,6 +2,8 @@ import { Router, Request, Response } from 'express';
 import {
     Filtros,
     leerFiltros,
+    leerFiltrosDinero,
+    reporteDinero,
     reporteAsistenciaClases,
     reporteInventario,
     reportePersonal,
@@ -44,6 +46,16 @@ function manejar(nombre: string, generar: Generador) {
 
 // Ventas por día y/u horario, por tipo de producto, precio y ticket promedio
 router.get('/ventas', manejar('ventas', reporteVentas));
+
+// Entradas y salidas de dinero de las dos cajas: ?area=recepcion|punto_venta&flujo=entradas|salidas&metodo=
+router.get('/dinero', (req, res) => {
+    const extra = leerFiltrosDinero(req.query as Record<string, unknown>);
+    if (!extra.ok) {
+        res.status(400).json({ mensaje: extra.error });
+        return;
+    }
+    return manejar('entradas y salidas', (f) => reporteDinero(f, extra.filtros))(req, res);
+});
 
 // Visitas de socios (reloj checador) por día y/u horario
 router.get('/visitas', manejar('visitas', reporteVisitas));

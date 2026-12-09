@@ -18,6 +18,75 @@ const ROLES: Record<RolUsuario, { n: string; p: string; d: string; cls: string }
 interface Form { nombre: string; apellidos: string; correo: string; telefono: string; codigo: string; rol: RolUsuario | null; password: string; activo: boolean; foto: string }
 const VACIO: Form = { nombre: '', apellidos: '', correo: '', telefono: '', codigo: '', rol: null, password: '', activo: true, foto: '' };
 
+/* Horario del local (entrada de recepción y punto de venta) y tolerancias del checador. */
+interface DiaLocal { dia: number; horaEntrada: string | null }
+interface Tolerancia { rol: string; referencia: string; retardoMinutos: number; faltaMinutos: number }
+const DIAS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+const ORDEN_DIAS = [1, 2, 3, 4, 5, 6, 0];
+
+function HorarioPersonal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { toast } = useFeedback();
+  const [dias, setDias] = useState<DiaLocal[] | null>(null);
+  const [tol, setTol] = useState<Tolerancia[]>([]);
+  const [err, setErr] = useState('');
+  const [guardando, setGuardando] = useState(false);
+  const [abiertoAntes, setAbiertoAntes] = useState(false);
+  if (open && !abiertoAntes) {
+    setAbiertoAntes(true); setDias(null); setErr('');
+    admin.get<{ dias: DiaLocal[]; tolerancias: Tolerancia[] }>('/checador/horario')
+      .then((r) => { setDias(r.dias); setTol(r.tolerancias); })
+      .catch((e) => setErr(mensajeError(e)));
+  }
+  if (!open && abiertoAntes) setAbiertoAntes(false);
+  const cambiar = (dia: number, horaEntrada: string | null) => setDias((l) => (l ?? []).map((d) => (d.dia === dia ? { ...d, horaEntrada } : d)));
+  const guardar = async () => {
+    if (!dias) return;
+    if (dias.some((d) => d.horaEntrada !== null && !/^\d{2}:\d{2}$/.test(d.horaEntrada))) { setErr('Escribe la hora de entrada de cada día que abre.'); return; }
+    setGuardando(true);
+    try {
+      const r = await admin.put<{ dias: DiaLocal[] }>('/checador/horario', { dias });
+      setDias(r.dias);
+      toast('Horario guardado', 'El checador evaluará la entrada de recepción y punto de venta con este horario.');
+      onClose();
+    } catch (e) { toast('No se pudo guardar', mensajeError(e), 'error'); }
+    finally { setGuardando(false); }
+  };
+  const ROL_TXT: Record<string, string> = { entrenador: 'Entrenadores', recepcion: 'Recepción', vendedor: 'Punto de venta' };
+  return (
+    <Drawer open={open} onClose={onClose} onSubmit={guardar} title="Horario del personal" sub="Entrada del local y tolerancias del checador."
+      footer={<DrawerFooter label="Guardar horario" onSave={guardar} onCancel={onClose} saving={guardando} />}>
+      <div className="lbl">Hora de entrada del local</div>
+      <div className="sbox">
+        {err && <div className="msg" style={{ display: 'block', color: 'var(--bad)', fontSize: 13, marginBottom: 12 }}>{err}</div>}
+        {!dias ? (!err && <Cargando />) : ORDEN_DIAS.map((k) => {
+          const d = dias.find((x) => x.dia === k) ?? { dia: k, horaEntrada: null };
+          const abre = d.horaEntrada !== null;
+          return (
+            <div key={k} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '8px 0', borderBottom: '1px solid var(--line)' }}>
+              <b style={{ width: 96 }}>{DIAS[k]}</b>
+              <Switch checked={abre} onChange={(v) => cambiar(k, v ? '07:00' : null)} label={abre ? 'Abre' : 'Cerrado'} />
+              {abre && <input type="time" className="sel" style={{ marginLeft: 'auto', width: 130, height: 38 }} value={d.horaEntrada ?? ''} onChange={(e) => cambiar(k, e.target.value || '07:00')} aria-label={`Hora de entrada del ${DIAS[k]}`} />}
+            </div>
+          );
+        })}
+        <div style={{ height: 6 }} />
+      </div>
+      <div className="lbl">Tolerancias</div>
+      <div className="sbox">
+        {tol.map((t) => (
+          <div key={t.rol} style={{ padding: '6px 0' }}>
+            <b>{ROL_TXT[t.rol] ?? t.rol}</b>
+            <small style={{ display: 'block', color: 'var(--ink3)' }}>{t.referencia}: retardo {t.retardoMinutos === 0 ? 'desde el minuto 0' : `desde ${t.retardoMinutos} min`} · falta desde {t.faltaMinutos} min.</small>
+          </div>
+        ))}
+        <div className="stbox" style={{ marginTop: 10 }}><span className="sti"><Icon n="info" /></span>
+          <span>Se evalúa la primera entrada del día en el checador. Si a la hora de la falta la persona no ha checado, el sistema registra la falta. Los entrenadores sin clases ese día y los días que el local no abre no se evalúan.</span></div>
+        <div style={{ height: 14 }} />
+      </div>
+    </Drawer>
+  );
+}
+
 export default function Usuarios() {
   const yo = useSesion();
   const { toast, confirmar } = useFeedback();
@@ -33,6 +102,7 @@ export default function Usuarios() {
   const [verPw, setVerPw] = useState(false);
   const [fotoMsg, setFotoMsg] = useState('');
   const [guardando, setGuardando] = useState(false);
+  const [horario, setHorario] = useState(false);
 
   const activos = lista.filter((u) => u.estatus === 'activo');
   const cuenta = (r: RolUsuario) => activos.filter((u) => u.rol === r).length;
@@ -152,7 +222,8 @@ export default function Usuarios() {
       <div className="tabrow">
         <Tabs value={rolF} onChange={setRolF} tabs={[['all', 'Todos', lista.length], ...(Object.keys(ROLES) as RolUsuario[]).map((r) => [r, ROLES[r].n, lista.filter((u) => u.rol === r).length] as [RolUsuario, string, number])]} />
         <Switch checked={inactivos} onChange={setInactivos} label="Mostrar inactivos" />
-        <button className="btn acc" style={{ marginLeft: 'auto' }} onClick={() => abrir()}><Icon n="mas" w={2.4} />Nuevo usuario</button>
+        <button className="btn ghost2" style={{ marginLeft: 'auto' }} onClick={() => setHorario(true)}><Icon n="reloj" />Horario del personal</button>
+        <button className="btn acc" onClick={() => abrir()}><Icon n="mas" w={2.4} />Nuevo usuario</button>
       </div>
       {error && <ErrorBox mensaje={error} onRetry={recargar} />}
       <table>
@@ -235,6 +306,7 @@ export default function Usuarios() {
             bloqueado={esYo ? <><b style={{ color: 'var(--ink)' }}>Es tu usuario.</b> No puedes desactivarte a ti mismo.</> : undefined} />
         </div>
       </Drawer>
+      <HorarioPersonal open={horario} onClose={() => setHorario(false)} />
     </>
   );
 }

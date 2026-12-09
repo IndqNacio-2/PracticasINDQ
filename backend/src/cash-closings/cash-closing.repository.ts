@@ -6,7 +6,7 @@
  * frontend.
  */
 
-import { postgresPool } from "../config/postgres.js";
+import { ZONA_HORARIA, postgresPool } from "../config/postgres.js";
 import type {
   CashClosingInput,
   CashClosingRecord,
@@ -17,8 +17,8 @@ const CLOSING_SELECT = `
   SELECT
     id,
     folio,
-    to_char(closed_at AT TIME ZONE 'America/Mexico_City', 'DD/MM/YYYY') AS date,
-    to_char(closed_at AT TIME ZONE 'America/Mexico_City', 'HH24:MI')    AS time,
+    to_char(closed_at AT TIME ZONE '${ZONA_HORARIA}', 'DD/MM/YYYY') AS date,
+    to_char(closed_at AT TIME ZONE '${ZONA_HORARIA}', 'HH24:MI')    AS time,
     sales_count::int        AS "salesCount",
     total_sales::float      AS "totalSales",
     cash_sales::float       AS "cashSales",

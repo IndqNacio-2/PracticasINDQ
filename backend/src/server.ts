@@ -2,6 +2,10 @@
 // Debe ejecutarse antes de consultar PORT, CORS_ORIGIN u otras variables.
 import "dotenv/config";
 
+// Zona horaria del gimnasio (La Paz, BCS) para las fechas y horas de Node.
+process.env.REPORTES_TZ ||= "America/Mazatlan";
+process.env.TZ = process.env.REPORTES_TZ;
+
 // CORS permite que el frontend, que usa otro puerto, consuma esta API.
 import cors from "cors";
 

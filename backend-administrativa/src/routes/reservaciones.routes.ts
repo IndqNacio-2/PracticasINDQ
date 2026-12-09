@@ -4,7 +4,7 @@ import { Horario } from '../models/Horarios/horarios';
 import { esObjectId, esFechaISO } from '../lib/validacion';
 
 const router = Router();
-const COBRO_API = process.env.COBRO_API_URL ?? 'http://localhost:3000/cobro/api';
+const COBRO_API = process.env.COBRO_API_URL ?? 'http://127.0.0.1:3000/cobro/api';
 
 // Todas las escrituras pasan por las transacciones y reglas de Recepción.
 async function enviarCobro(req: any, res: any, ruta: string, metodo: string, datos: unknown) {

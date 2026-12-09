@@ -102,7 +102,7 @@ El cliente siempre se toma del token, nunca del cuerpo.
 | GET `/horarios/:idHorario` | — | Hoja de confirmación: cupo (`capacidad`, `ocupados`, `disponibles`, `nivelCupo`), `estado` (`disponible`, `llena` o `finalizada`), `yaReservada`, `idReservacion`, `reservable`, `incluidaEnPaquete`, `precio`, `pago` y `politicas` |
 | GET `/reservaciones` | `?tipo=proximas\|historial\|todas` | `{ conteo, proximas, historial }` con elementos de reservación. Sin `tipo` sigue el listado paginado anterior. |
 | GET `/reservaciones/:id` | — | Reservación (detalle para "Ver QR") |
-| POST `/reservaciones` | `{ idHorario }` | 201: reservación + `mensaje` + `accesosRestantes`. Los errores de Cobro llegan tal cual (400, 403, 409). |
+| POST `/reservaciones` | `{ idHorario, cortesia? }` | 201: reservación + `mensaje` + `accesosRestantes`. Con `cortesia` (`CT-XXXXXX`) la clase no tiene costo, el código queda usado y la reservación sale con código `CO-`. Los errores de Cobro llegan tal cual (400, 403, 409). |
 | POST `/reservaciones/:id/cancelar` | — | Reservación cancelada + `mensaje` |
 | GET `/reservaciones/:id/opciones-reagendar` | — | `{ reservacion, opciones: [{ idHorario, clase, fecha, horaInicio, horaFin, entrenador, entrenadorIniciales, disponibles }] }`. Hasta 6 opciones de la misma clase en los próximos 30 días. |
 | POST `/reservaciones/:id/reagendar` | `{ idHorario }` | Reservación reagendada + `mensaje` |
@@ -115,7 +115,7 @@ Campos de cada reservación:
 
 | Campo | Contenido |
 | --- | --- |
-| `idReservacion`, `idHorario`, `codigo` | Identificadores. `codigo` es el texto del QR: `NU-` o `PQ-` seguido de 5 dígitos. |
+| `idReservacion`, `idHorario`, `codigo` | Identificadores. `codigo` es el texto del QR: `NU-` (por pagar en recepción), `PQ-` (cubierta por membresía), `CO-` (cortesía) o `IN-` (invitado), seguido de 5 dígitos. |
 | `clase`, `entrenador`, `entrenadorIniciales` | Clase y entrenador |
 | `fechaClase`, `horaInicio`, `horaFin`, `fechaReservacion` | Fechas y horas |
 | `estado` | `proxima`, `asistio`, `no_asistio` o `cancelada` |
@@ -147,7 +147,7 @@ Todas requieren `Authorization: Bearer <token>` del cliente.
 - No se acumulan: cada mes de calendario empieza de nuevo.
 - Se pueden usar el mismo día para dos personas o para una persona en dos sesiones.
 - La membresía debe estar vigente el día de la clase e incluir esa clase.
-- El invitado ocupa un lugar, tiene su propio código `PQ-` y no paga. No consume entradas de la membresía del socio.
+- El invitado ocupa un lugar, tiene su propio código `IN-` y no paga. No consume entradas de la membresía del socio.
 - Una invitación cancelada se devuelve; si el invitado no asiste, la invitación cuenta como usada.
 
 **Campos nuevos en cada reservación:**

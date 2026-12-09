@@ -30,6 +30,12 @@ loadEnv({ path: path.join(projectRoot, "backend", ".env") });
 loadEnv({ path: path.join(projectRoot, "backend-administrativa", ".env") });
 loadEnv({ path: path.join(projectRoot, "backend-cobro", ".env") });
 
+// Zona horaria del gimnasio: La Paz, BCS (America/Mazatlan, UTC-7). Se fija antes de
+// importar los servidores: Node la usa para "hoy" y las horas, y las conexiones a
+// PostgreSQL, para CURRENT_DATE y los ::date. Se puede cambiar con REPORTES_TZ.
+process.env.REPORTES_TZ ||= "America/Mazatlan";
+process.env.TZ = process.env.REPORTES_TZ;
+
 // Avisa a los tres servidores que NO abran su propio puerto: lo hace el gateway.
 process.env.GATEWAY_MODE = "1";
 
@@ -39,6 +45,8 @@ const { default: posApp } = await import("./server.js");
 const { default: adminApp } = await import("../../backend-administrativa/src/server.js");
 const { default: cobroApp } = await import("../../backend-cobro/serverWebCobro.js");
 const { Usuario } = await import("../../backend-administrativa/src/models/Usuarios/usuarios.js");
+const { requireAuth } = await import("../../backend-administrativa/src/middleware/auth.js");
+const { Horario } = await import("../../backend-administrativa/src/models/Horarios/horarios.js");
 
 // Consulta mínima, interna y de solo lectura: nunca publica correos ni contraseñas.
 cobroApp.locals.asistenciaUsuarios = async (codigo: string) => {
@@ -48,6 +56,31 @@ cobroApp.locals.asistenciaUsuarios = async (codigo: string) => {
     : { codigoAcceso: codigo, estatus: "activo" };
   const u = await Usuario.findOne(filtro).select("_id nombre apellidos rol").lean();
   return u ? { id: String(u._id), nombre: `${u.nombre} ${u.apellidos}`.trim(), rol: u.rol } : null;
+};
+
+// Sesión del personal para Cobro (membresías) sin llamada HTTP: mismo token y misma validación que /admin/api/auth/me.
+cobroApp.locals.validarPersonal = async (authorization: string) => {
+  const auth = await new Promise<{ id: string } | null>((resolve) => {
+    const req = { headers: { authorization } } as unknown as Parameters<typeof requireAuth>[0];
+    const res = { status: () => ({ json: () => resolve(null) }) } as unknown as Parameters<typeof requireAuth>[1];
+    requireAuth(req, res, () => resolve(req.auth ?? null));
+  });
+  if (!auth) return null;
+  const u = await Usuario.findById(auth.id).select("_id nombre apellidos rol estatus").lean();
+  return u && u.estatus === "activo" ? { idUsuario: String(u._id), nombre: u.nombre, apellidos: u.apellidos, rol: u.rol, estatus: u.estatus } : null;
+};
+
+// Checador del personal: hora de inicio ("HH:MM") de la primera clase activa del entrenador ese día.
+cobroApp.locals.primeraClaseDelDia = async (entrenadorId: string, fecha: string) => {
+  const h = await Horario.findOne({ entrenadorId, fecha, estatus: "activo" })
+    .sort({ horaInicio: 1 }).select("horaInicio").lean<{ horaInicio?: string } | null>();
+  return h?.horaInicio ?? null;
+};
+// Personal que se evalúa en el checador (retardos y faltas): entrenadores, recepción y punto de venta activos.
+cobroApp.locals.personalChecador = async () => {
+  const usuarios = await Usuario.find({ rol: { $in: ["entrenador", "recepcion", "vendedor"] }, estatus: "activo" })
+    .select("_id nombre apellidos rol").lean();
+  return usuarios.map((u) => ({ id: String(u._id), nombre: `${u.nombre} ${u.apellidos}`.trim(), rol: u.rol }));
 };
 
 // Reservaciones de la app móvil: las rutas /movil/api (administrativa) usan las mismas
