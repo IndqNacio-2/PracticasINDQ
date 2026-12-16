@@ -297,6 +297,12 @@ export interface ReporteCorte {
   diferencia: { efectivo: number; vouchers: number; total: number };
   correoEnviado: boolean;
   movimientos?: MovimientoCaja[];
+  /** Cobros del corte con el importe por método (un pago con varios métodos se reparte). */
+  cobros?: CobroCorte[];
+}
+export interface CobroCorte {
+  folio: string; fecha: string; concepto: string; metodo: string; referencia: string;
+  total: number; efectivo: number; tarjeta: number; transferencia: number;
 }
 const query = (q: Record<string, string | undefined>) => new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]).toString();
 export const caja = {

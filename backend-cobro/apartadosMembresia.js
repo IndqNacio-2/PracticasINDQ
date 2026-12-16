@@ -36,6 +36,31 @@ const normalizarCodigoApartado = (valor) => {
   return /^AP-\d{5}$/.test(limpio) ? limpio : null;
 };
 
+const fechaLocal = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+/*
+ * Un cliente solo puede tener UNA membresía a la vez:
+ *  - si tiene una apartada sin pagar, debe cancelarla antes de apartar o comprar otra;
+ *  - si tiene una pagada que no ha vencido (vigente o por iniciar), debe esperar a que venza.
+ * Usa la transacción del llamador y bloquea por cliente para que dos ventas simultáneas no pasen ambas.
+ * excluirApartadoId: al cobrar un apartado, ese mismo apartado no cuenta como "otra" membresía.
+ */
+async function validarUnaMembresia(db, clienteId, { excluirApartadoId = null, app = false } = {}) {
+  await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`webcobro-membresia-cliente-${clienteId}`]);
+  const apartada = (await db.query(`SELECT codigo, condiciones->>'nombre' AS nombre FROM webcobro.membresias_apartadas
+    WHERE cliente_id = $1 AND estado = 'apartada' AND ($2::bigint IS NULL OR id <> $2) ORDER BY id DESC LIMIT 1`, [clienteId, excluirApartadoId])).rows[0];
+  if (apartada) {
+    const m = `la membresía ${apartada.nombre || ''} con el código ${apartada.codigo}`.replace(/\s{2,}/g, ' ');
+    throw fallo(app ? `Ya tienes apartada ${m}. Cancélala antes de apartar otra.` : `El cliente ya tiene apartada ${m}. Cancela ese apartado antes de apartar o vender otra membresía.`);
+  }
+  const pagada = (await db.query(`SELECT condiciones->>'nombre' AS nombre, to_char(fecha_fin, 'YYYY-MM-DD') AS fin
+    FROM webcobro.membresias_compras WHERE cliente_id = $1 AND fecha_fin >= $2::date ORDER BY fecha_fin DESC LIMIT 1`, [clienteId, fechaLocal()])).rows[0];
+  if (pagada) {
+    const m = `la membresía ${pagada.nombre || ''} pagada y vigente hasta el ${pagada.fin}`.replace(/\s{2,}/g, ' ');
+    throw fallo(app ? `Ya tienes ${m}. Podrás apartar otra cuando venza.` : `El cliente ya tiene ${m}. Podrá adquirir otra cuando venza.`);
+  }
+}
+
 async function obtener(db, id, bloquear = false) {
   const r = await db.query(`SELECT ${COLUMNAS} FROM webcobro.membresias_apartadas a
     JOIN webcobro.clientes cl ON cl.id = a.cliente_id WHERE a.id = $1${bloquear ? ' FOR UPDATE OF a' : ''}`, [id]);
@@ -57,9 +82,7 @@ async function crearApartado(db, { clienteId, membresiaId, opcionId, solicitudId
   }
   const cliente = (await db.query('SELECT id, activo FROM webcobro.clientes WHERE id = $1 FOR SHARE', [clienteId])).rows[0];
   if (!cliente || !cliente.activo) throw fallo('El cliente no existe o está inactivo.');
-  const pendientes = (await db.query(`SELECT COUNT(*)::int AS n FROM webcobro.membresias_apartadas
-    WHERE cliente_id = $1 AND estado = 'apartada'`, [clienteId])).rows[0].n;
-  if (pendientes >= 3) throw fallo('El cliente ya tiene 3 membresías apartadas sin pagar. Cobra o cancela alguna antes de apartar otra.');
+  await validarUnaMembresia(db, clienteId, { app: origen === 'app' });
   const codigo = await generarCodigo(db);
   const r = await db.query(`INSERT INTO webcobro.membresias_apartadas
       (codigo, solicitud_id, cliente_id, catalogo_id, opcion_id, condiciones, precio, origen)
@@ -88,4 +111,4 @@ async function cancelarApartado(db, id, clienteId = null) {
   return aApartado({ ...actual, estado: 'cancelada' });
 }
 
-module.exports = { COLUMNAS, aApartado, obtener, crearApartado, cancelarApartado, normalizarCodigoApartado, UUID };
+module.exports = { COLUMNAS, aApartado, obtener, crearApartado, cancelarApartado, normalizarCodigoApartado, validarUnaMembresia, UUID };

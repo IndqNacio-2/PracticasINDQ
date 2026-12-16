@@ -335,9 +335,9 @@ export function crearReservasMovil(pool: Pool) {
         const existente = (await pool.query(`SELECT id, nombre, activo FROM webcobro.clientes WHERE LOWER(BTRIM(correo)) = $1`, [datos.correo])).rows[0];
         if (existente && !existente.activo) throw fallo(409, 'Ese correo pertenece a un cliente inactivo. Pide al invitado que acuda a recepción.');
         if (existente && Number(existente.id) === anfitrion) throw fallo(400, 'El invitado debe ser otra persona.');
-        const invitado = existente ?? (await pool.query(`INSERT INTO webcobro.clientes (nombre, correo, telefono, membresia, enfermedades, lesiones, origen_registro)
-            VALUES ($1, $2, $3, 'Sin membresía', $4::text[], $5::text[], 'app') RETURNING id, nombre`,
-        [datos.nombre, datos.correo, datos.telefono ?? '', datos.enfermedades ?? [], datos.lesiones ?? []])).rows[0];
+        const invitado = existente ?? (await pool.query(`INSERT INTO webcobro.clientes (nombre, correo, telefono, membresia, enfermedades, lesiones, fecha_nacimiento, origen_registro)
+            VALUES ($1, $2, $3, 'Sin membresía', $4::text[], $5::text[], $6::date, 'app') RETURNING id, nombre`,
+        [datos.nombre, datos.correo, datos.telefono ?? '', datos.enfermedades ?? [], datos.lesiones ?? [], datos.fecha_nacimiento ?? null])).rows[0];
         const r = await cobro(req).invitar(anfitrion, { id: Number(invitado.id), nombre: String(invitado.nombre) }, horario);
         if (r.status >= 400) return responderError(res, r);
         res.status(201).json({ ...await item(r.body.reservacion), mensaje: r.body.mensaje, invitadoRegistrado: !existente });

@@ -15,6 +15,7 @@ export const apartados = require('../../../backend-cobro/apartadosMembresia.js')
     COLUMNAS: string;
     UUID: RegExp;
     aApartado: (fila: unknown) => unknown;
+    validarUnaMembresia: (db: unknown, clienteId: number, opciones?: { excluirApartadoId?: number | string | null; app?: boolean }) => Promise<void>;
     crearApartado: (db: unknown, datos: {
         clienteId: number; membresiaId: string; opcionId: string; solicitudId: string; condiciones: unknown; origen: 'app' | 'recepcion';
     }) => Promise<{ apartado: unknown; repetido: boolean }>;

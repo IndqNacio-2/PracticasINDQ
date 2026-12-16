@@ -9,7 +9,7 @@ import { Usuario } from '../models/Usuarios/usuarios';
 // así que no hay que tocar ningún .env. También se puede crear desde la pantalla Usuarios.
 async function main() {
     if (!process.env.MONGO_URI) throw new Error('Falta MONGO_URI');
-    const correo = 'checador@gymfit.mx';
+    const correo = 'checador@nuucleo.com';
     await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 10000 });
     try {
         await Usuario.init();

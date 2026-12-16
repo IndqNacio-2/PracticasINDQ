@@ -5,6 +5,10 @@
 // Los campos de las respuestas se mantienen igual que antes (client, class,
 // time, status, price) para que las pantallas sigan funcionando sin cambios.
 require('dotenv/config');
+// Zona horaria del gimnasio: La Paz, BCS (America/Mazatlan, UTC-7). Node la usa para
+// "hoy" y las horas; cada conexión a PostgreSQL, para CURRENT_DATE y los ::date.
+process.env.REPORTES_TZ ||= 'America/Mazatlan';
+process.env.TZ = process.env.REPORTES_TZ;
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -57,6 +61,7 @@ const ADMIN_API = process.env.ADMIN_API_URL ?? 'http://127.0.0.1:3000/admin/api'
 
 // Conexion con PostgreSQL /////////////////////////////////////
 const pool = new Pool({
+  options: `-c timezone=${process.env.REPORTES_TZ.replace(/'/g, '')}`,
   host: process.env.POSTGRES_HOST,
   port: Number(process.env.POSTGRES_PORT),
   database: process.env.POSTGRES_DB,
@@ -1273,10 +1278,11 @@ app.post('/api/cobros', async (req, res) => {
     }
   }
 
-  // La referencia de la transferencia es opcional y solo aplica a transferencia.
+  // Número de transacción (voucher de la terminal o referencia de la transferencia): sirve para
+  // cotejar el corte de caja. Aplica a tarjeta y transferencia.
   let referencia =
-    metodoPago === 'transferencia' && req.body?.referencia !== undefined && req.body?.referencia !== null
-      ? String(req.body.referencia).trim()
+    ['tarjeta', 'transferencia'].includes(metodoPago) && req.body?.referencia !== undefined && req.body?.referencia !== null
+      ? String(req.body.referencia).trim().slice(0, 200) || null
       : null;
 
   // Si la clase ya pasó sin que el cliente llegara, queda como inasistencia.

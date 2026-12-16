@@ -7,11 +7,12 @@ import { Icon, type IconName } from '../ui/Icon';
 import { CobroDrawer, TicketDialog, type DatosPago, type Ticket } from '../ui/Cobro';
 import { Avatar, Cargando, Drawer, ErrorBox, IB, Kpis, useCarga, useFeedback } from '../ui/kit';
 import { colorClase, estadoDe, horas, type Horario, type Reservacion } from './Reservaciones';
-import { apartados as apiApartados, clientes as apiClientes, compras as apiCompras, reservaciones as apiRes, type Apartado, type Compra } from '../lib/datos';
+import { apartados as apiApartados, clientes as apiClientes, compras as apiCompras, cortesias as apiCortesias, reservaciones as apiRes, type Apartado, type Compra, type Cortesia } from '../lib/datos';
 import { optEntradas, optVigencia, VentaMembresia, type Membresia } from '../ui/VentaMembresia';
 
-const RST: Record<string, string> = { pend: 'Pendiente', conf: 'Confirmada', asis: 'Asistió', noas: 'No asistió', canc: 'Cancelada' };
-type Hallazgo = { r: Reservacion } | { a: Apartado } | null;
+const RST: Record<string, string> = { pend: 'Pendiente', conf: 'Programada', asis: 'Asistió', noas: 'No asistió', canc: 'Cancelada' };
+type CortesiaHallada = Cortesia & { usable: boolean; motivo: string | null };
+type Hallazgo = { r: Reservacion } | { a: Apartado } | { ct: CortesiaHallada } | null;
 
 export default function Recepcion() {
   const yo = useSesion();
@@ -45,12 +46,15 @@ export default function Recepcion() {
 
   const buscar = async (valor = codigo) => {
     const c = valor.trim().toUpperCase().replace(/\s+/g, '');
-    const m = /^(NU|PQ|CO|IN|AP)-?(\d{5})$/.exec(c) ?? /^(RSV)-?([A-Z0-9]{6})$/.exec(c);
-    if (!m) { setCodErr('Escribe un código con el formato NU-12345 (clase por pagar), PQ-12345 (clase con membresía), CO-12345 (cortesía), IN-12345 (invitado) o AP-12345 (membresía apartada).'); return; }
+    const m = /^(NU|PQ|CO|IN|AP)-?(\d{5})$/.exec(c) ?? /^(RSV|CT)-?([A-Z0-9]{6})$/.exec(c);
+    if (!m) { setCodErr('Escribe un código con el formato NU-12345 (clase por pagar), PQ-12345 (clase con membresía), CO-12345 (reservación con cortesía), IN-12345 (invitado), AP-12345 (membresía apartada) o CT-XXXXXX (código de cortesía).'); return; }
     const cod = `${m[1]}-${m[2]}`;
     setCodigo(cod); setCodErr(''); setBuscando(true); setHallazgo(null);
     try {
-      if (m[1] === 'AP') {
+      if (m[1] === 'CT') {
+        try { setHallazgo({ ct: await apiCortesias.validar(cod) }); }
+        catch (e) { setCodErr((e as { status?: number }).status === 404 ? `No existe una cortesía con el código ${cod}.` : mensajeError(e)); }
+      } else if (m[1] === 'AP') {
         const a = await apiApartados.porCodigo(cod);
         if (a) setHallazgo({ a }); else setCodErr(`No existe una membresía apartada con el código ${cod}.`);
       } else setHallazgo({ r: await apiRes.porCodigo(cod, data?.horarios ?? []) });
@@ -133,6 +137,24 @@ export default function Recepcion() {
     </div>
   );
 
+  const ECT: Record<string, string> = { disponible: 'Disponible', usada: 'Usada', cancelada: 'Cancelada', vencida: 'Vencida' };
+  const tarjetaCortesia = (ct: CortesiaHallada) => (
+    <div className="nu-hit">
+      <div className="rsum" style={{ paddingTop: 0 }}>
+        <Avatar texto="CT" size={42} />
+        <div><b>{ct.descripcion}</b><small>Cortesía <span className="rcode">{ct.codigo}</span>{ct.destinatario ? ` · para ${ct.destinatario}` : ''}</small></div>
+        <div className="rline"><span>Válida del {fechaCorta(ct.vigenteDesde)} al {fechaCorta(ct.vigenteHasta)}</span>
+          <span><b style={{ color: ct.usable ? 'var(--ok)' : 'var(--warn)' }}>{ECT[ct.estado] ?? ct.estado}</b></span>
+          {ct.uso && <span>Usada por <b>{ct.uso.cliente}</b> · {ct.uso.clase} {fechaCorta(ct.uso.fechaClase)} · <span className="rcode">{ct.uso.codigoReserva}</span></span>}</div>
+      </div>
+      <div className="nu-hit-acts">
+        {ct.usable ? <button className="btn acc" onClick={() => nav(`/reservaciones?tipo=cortesia&codigo=${encodeURIComponent(ct.codigo)}`)}><Icon n="reservaciones" />Reservar con esta cortesía</button>
+          : ct.uso?.codigoReserva ? <button className="btn glass" onClick={() => void buscar(ct.uso!.codigoReserva)}><Icon n="buscar" />Ver la reservación</button>
+            : <span className="shint" style={{ margin: 0 }}>{ct.motivo}</span>}
+      </div>
+    </div>
+  );
+
   const quick: [IconName, string, string, string][] = [
     ['reservaciones', 'Nueva reservación', 'Cliente, invitado de socio o cortesía.', '/reservaciones'],
     ['personaMas', 'Registrar cliente', 'Alta con salud, tutor y documentos si es menor.', '/clientes'],
@@ -154,14 +176,14 @@ export default function Recepcion() {
 
       <div className="nu-desk">
         <section className="dc">
-          <div className="dsech"><h3 className="dih"><span className="si"><Icon n="codigo" /></span>Buscar por código</h3><span className="dcount">NU · por pagar  ·  PQ · con membresía  ·  AP · membresía apartada</span></div>
-          <p className="shint" style={{ margin: '0 0 12px' }}>Pide al cliente el código de su reservación o de su membresía apartada (en la app o en su comprobante).</p>
+          <div className="dsech"><h3 className="dih"><span className="si"><Icon n="codigo" /></span>Buscar por código</h3><span className="dcount">NU · por pagar  ·  PQ · con membresía  ·  AP · membresía apartada  ·  CT · cortesía</span></div>
+          <p className="shint" style={{ margin: '0 0 12px' }}>Pide al cliente el código de su reservación, de su membresía apartada o de su cortesía (en la app o en su comprobante).</p>
           <form className="nu-codebar" onSubmit={(e) => { e.preventDefault(); void buscar(); }}>
-            <input className="mono" value={codigo} onChange={(e) => { setCodigo(e.target.value.toUpperCase()); setCodErr(''); }} placeholder="NU-12345, PQ-12345 o AP-12345" aria-label="Código de reservación o de membresía apartada" autoComplete="off" maxLength={8} />
+            <input className="mono" value={codigo} onChange={(e) => { setCodigo(e.target.value.toUpperCase()); setCodErr(''); }} placeholder="NU-12345, AP-12345 o CT-XXXXXX" aria-label="Código de reservación, membresía apartada o cortesía" autoComplete="off" maxLength={12} />
             <button className="btn acc" disabled={buscando}>{buscando ? <span className="nu-spin" /> : <Icon n="buscar" />}Buscar</button>
           </form>
           {codErr && <div className="nu-error" style={{ marginTop: 12 }}><Icon n="alerta" /><span>{codErr}</span></div>}
-          {hallazgo && ('r' in hallazgo ? tarjetaReserva(hallazgo.r) : tarjetaApartado(hallazgo.a))}
+          {hallazgo && ('r' in hallazgo ? tarjetaReserva(hallazgo.r) : 'a' in hallazgo ? tarjetaApartado(hallazgo.a) : tarjetaCortesia(hallazgo.ct))}
         </section>
         <section className="dc">
           <div className="dsech"><h3 className="dih"><span className="si"><Icon n="flechaDer" /></span>Accesos rápidos</h3></div>

@@ -188,7 +188,7 @@ async function avisarAdministradores(pool: Pool, corte: any) {
     const dif = centavos(corte.diferencia_total);
     const resultado = resultadoTexto(dif);
     const quien = corte.registrado_nombre || 'Un usuario';
-    const fecha = new Date(corte.creado_en).toLocaleString('es-MX', { timeZone: process.env.REPORTES_TZ || 'America/Mexico_City' });
+    const fecha = new Date(corte.creado_en).toLocaleString('es-MX', { timeZone: process.env.REPORTES_TZ || 'America/Mazatlan' });
     const fila = (t: string, a: number, b: number) => `<tr><td style="padding:4px 12px 4px 0">${t}</td><td style="padding:4px 12px;text-align:right">${money(a)}</td><td style="padding:4px 0;text-align:right">${money(b)}</td></tr>`;
     const escapar = (t: string) => t.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!));
     const asunto = `Corte de caja ${corte.folio} · ${AREAS[corte.area as Area]} · ${dif === 0 ? 'cuadró' : `diferencia de ${money(pesos(Math.abs(dif)))}`}`;
@@ -268,7 +268,7 @@ export function crearRutasCortes(pool: Pool) {
     router.get('/', soloAdmin, asyncHandler(async (req, res) => {
         const filtros: string[] = [], args: unknown[] = [];
         if (req.query.area === 'recepcion' || req.query.area === 'punto_venta') { args.push(req.query.area); filtros.push(`area = $${args.length}`); }
-        const zona = process.env.REPORTES_TZ || 'America/Mexico_City';
+        const zona = process.env.REPORTES_TZ || 'America/Mazatlan';
         for (const [campo, op] of [['desde', '>='], ['hasta', '<=']] as const) {
             const v = req.query[campo];
             if (v === undefined) continue;
@@ -302,11 +302,34 @@ export function crearRutasCortes(pool: Pool) {
         if (!c) throw fallo(404, 'Corte no encontrado.');
         const movimientos = await pool.query(`SELECT id, tipo, concepto, categoria, monto::float8 AS monto, metodo_pago, registrado_nombre, creado_en
             FROM webcobro.caja_movimientos WHERE corte_id = $1 ORDER BY creado_en`, [c.id]);
-        res.json({ ...aReporte(c), movimientos: movimientos.rows.map(aMovimiento) });
+        res.json({ ...aReporte(c), movimientos: movimientos.rows.map(aMovimiento), cobros: await cobrosDelCorte(pool, c) });
     }));
 
     router.use(errores);
     return router;
+}
+
+/**
+ * Cobros que entraron en un corte, cada uno con el importe por método: un pago con varios
+ * métodos se reparte en efectivo, tarjeta y transferencia, igual que en los totales del corte.
+ */
+export function aCobroCorte(f: { folio: string; fecha: Date | string; concepto: string | null; total: number; metodo: string; partes?: { metodo: string; monto: number }[] | null; referencia?: string | null }) {
+    const m = porMetodo([f]);
+    return {
+        folio: f.folio, fecha: new Date(f.fecha).toISOString(), concepto: f.concepto ?? '', metodo: f.metodo, referencia: f.referencia ?? '',
+        total: pesos(m.total), efectivo: pesos(m.efectivo), tarjeta: pesos(m.tarjeta), transferencia: pesos(m.transferencia),
+    };
+}
+
+async function cobrosDelCorte(pool: Pool, c: { id: string; area: Area }) {
+    const filas = c.area === 'recepcion'
+        ? (await pool.query(`SELECT folio, creado_en AS fecha, cliente_nombre AS concepto, monto::float8 AS total, metodo_pago AS metodo,
+              to_jsonb(p)->'pagos' AS partes, referencia FROM webcobro.pagos p WHERE corte_id = $1 ORDER BY creado_en, id`, [c.id])).rows
+        : (await pool.query(`SELECT folio, sold_at AS fecha, 'Venta de productos' AS concepto, total::float8 AS total, payment_method AS metodo, transfer_ref AS referencia,
+              (SELECT jsonb_agg(jsonb_build_object('metodo', e->>'method', 'monto', (e->>'amount')::numeric))
+                 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(to_jsonb(s)->'payments') = 'array' THEN to_jsonb(s)->'payments' ELSE '[]'::jsonb END) e) AS partes
+              FROM webpontoventa.sales s WHERE corte_caja_id = $1 ORDER BY sold_at, id`, [c.id])).rows;
+    return filas.map(aCobroCorte);
 }
 
 async function pendientesSinBloqueo(db: PoolClient, area: Area) {
@@ -338,7 +361,7 @@ export function crearRutasMovimientosCaja(pool: Pool) {
         const area = req.auth!.rol === 'administrador' ? (req.query.area === undefined || req.query.area === '' ? null : areaDe(req, req.query.area)) : areaDe(req, undefined);
         if (area) { args.push(area); filtros.push(`area = $${args.length}`); }
         if (req.query.tipo === 'gasto' || req.query.tipo === 'ingreso') { args.push(req.query.tipo); filtros.push(`tipo = $${args.length}`); }
-        const zona = (process.env.REPORTES_TZ || 'America/Mexico_City').replace(/'/g, '');
+        const zona = (process.env.REPORTES_TZ || 'America/Mazatlan').replace(/'/g, '');
         for (const [campo, op] of [['desde', '>='], ['hasta', '<=']] as const) {
             const v = req.query[campo];
             if (v === undefined || v === '') continue;

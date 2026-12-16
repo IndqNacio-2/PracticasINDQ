@@ -24,17 +24,8 @@ export default function Movimientos() {
   const [mov, setMov] = useState(false);
   const P = data?.productos ?? [];
 
-  // Stock antes/después: se reconstruye hacia atrás desde el stock actual de cada producto.
-  const conStock = useMemo(() => {
-    const actual = new Map(P.map((p) => [p.idProducto, p.stock]));
-    return (data?.movs ?? []).map((m) => {
-      // Sin las ventas no se puede reconstruir el stock histórico: solo el administrador lo ve.
-      const t = tipoMov(m), after = esAdmin && m.idProducto ? actual.get(m.idProducto) ?? null : null;
-      const before = after === null ? null : after - (t === 'in' ? m.cantidad : -m.cantidad);
-      if (m.idProducto && before !== null) actual.set(m.idProducto, before);
-      return { ...m, t, before, after };
-    });
-  }, [data, P, esAdmin]);
+  // Stock antes/después: lo calcula el backend con todo el historial (ventas incluidas), para cualquier rol.
+  const conStock = useMemo(() => (data?.movs ?? []).map((m) => ({ ...m, t: tipoMov(m), before: m.stockAntes ?? null, after: m.stockDespues ?? null })), [data]);
 
   const t0 = new Date(); t0.setHours(0, 0, 0, 0);
   const enRango = (d: Date) => per === 'today' ? d >= t0 : per === '7' ? d >= new Date(t0.getTime() - 6 * 864e5) : per === 'month' ? d >= new Date(t0.getFullYear(), t0.getMonth(), 1) : true;
@@ -81,7 +72,7 @@ export default function Movimientos() {
                 <td className="hcon" title={conceptoMov(m)}>{conceptoMov(m)}</td>
                 <td className={`hqty ${inn ? 'qin' : 'qout'}`}>{inn ? '+' : '−'}{m.cantidad}</td>
                 <td className="hstk">{m.before ?? '—'}<i>→</i><b>{m.after ?? '—'}</b></td>
-                <td><div className="huser">{m.registro ? <><span className="av">{iniciales(m.registro)}</span>{m.registro}</> : <span className="none">Sin registro</span>}</div></td>
+                <td><div className="huser">{m.registro ? <><span className="av">{iniciales(m.registro)}</span>{m.registro}</> : <span className="none" title="Este movimiento se registró antes de que el sistema guardara quién lo hizo.">No se guardó (versión anterior)</span>}</div></td>
               </tr>,
             );
             return filas;

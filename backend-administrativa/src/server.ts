@@ -1,4 +1,7 @@
 import 'dotenv/config';
+// Zona horaria del gimnasio (La Paz, BCS) para las fechas y horas de Node.
+process.env.REPORTES_TZ ||= 'America/Mazatlan';
+process.env.TZ = process.env.REPORTES_TZ;
 import express from 'express';
 import cors from 'cors';
 import authRoutes from './routes/auth';
