@@ -12,8 +12,8 @@ export interface DatosPago {
 
 const METODOS: [MetodoPago, string, IconName, string][] = [
   ['efectivo', 'Efectivo', 'dinero', 'Calcula el cambio'],
-  ['tarjeta', 'Tarjeta', 'tarjeta', 'Débito o crédito en terminal'],
-  ['transferencia', 'Transferencia', 'transferencia', 'Captura la referencia'],
+  ['tarjeta', 'Tarjeta', 'tarjeta', 'Captura el número del voucher'],
+  ['transferencia', 'Transferencia', 'transferencia', 'Captura el número de transacción'],
   ['mixto', 'Varios métodos', 'cambios', 'Reparte el total entre efectivo, tarjeta y transferencia'],
 ];
 
@@ -31,11 +31,13 @@ export function CobroDrawer({ open, onClose, titulo, sub, total, resumen, onCobr
 }) {
   const [metodo, setMetodo] = useState<MetodoPago>('efectivo');
   const [recibido, setRecibido] = useState('');
+  // Números de transacción del voucher de la terminal y de la transferencia (para cotejar el corte de caja).
   const [ref, setRef] = useState('');
+  const [refTarjeta, setRefTarjeta] = useState('');
   const [partes, setPartes] = useState<Record<Parte, string>>(SIN_PARTES);
   const [err, setErr] = useState('');
   const [cobrando, setCobrando] = useState(false);
-  useEffect(() => { if (open) { setMetodo('efectivo'); setRecibido(''); setRef(''); setPartes(SIN_PARTES); setErr(''); } }, [open]);
+  useEffect(() => { if (open) { setMetodo('efectivo'); setRecibido(''); setRef(''); setRefTarjeta(''); setPartes(SIN_PARTES); setErr(''); } }, [open]);
 
   const rec = Number(recibido || 0);
   const monto = (k: Parte) => redondear(Number(partes[k] || 0));
@@ -48,6 +50,8 @@ export function CobroDrawer({ open, onClose, titulo, sub, total, resumen, onCobr
   // En efectivo el cambio es sobre el total; en mixto, sobre la parte en efectivo.
   const conEfectivo = metodo === 'efectivo' || (metodo === 'mixto' && ef > 0);
   const cambio = rec - (metodo === 'mixto' ? ef : total);
+  const conTarjeta = metodo === 'tarjeta' || (metodo === 'mixto' && monto('tarjeta') > 0);
+  const conTransf = metodo === 'transferencia' || (metodo === 'mixto' && monto('transferencia') > 0);
   const cobrar = async () => {
     if (metodo === 'efectivo' && rec < total) { setErr(`El efectivo no alcanza: faltan ${money(total - rec)}.`); return; }
     if (metodo === 'mixto') {
@@ -55,13 +59,24 @@ export function CobroDrawer({ open, onClose, titulo, sub, total, resumen, onCobr
       if (restante !== 0) { setErr(restante > 0 ? `Faltan ${money(restante)} por repartir.` : `Te pasaste por ${money(-restante)}: la suma debe ser ${money(total)}.`); return; }
       if (ef > 0 && rec < ef) { setErr(`El efectivo recibido no cubre la parte en efectivo: faltan ${money(ef - rec)}.`); return; }
     }
+    // Número de transacción opcional. Se guarda en un solo campo; con tarjeta y transferencia a la vez se distinguen con TAR / TRF.
+    const rt = conTarjeta ? refTarjeta.trim() : '', rf = conTransf ? ref.trim() : '';
+    const referencia = rt && rf ? `TAR ${rt} / TRF ${rf}` : rt || rf;
     setCobrando(true);
     try {
       await onCobrar(metodo === 'mixto'
-        ? { metodoPago: 'mixto', ...(ef > 0 ? { efectivoRecibido: rec } : {}), payments: usadas.map((k) => ({ method: k, amount: monto(k) })), ...(usadas.includes('transferencia') ? { referencia: ref.trim() } : {}) }
-        : { metodoPago: metodo, ...(metodo === 'efectivo' ? { efectivoRecibido: rec } : {}), ...(metodo === 'transferencia' ? { referencia: ref.trim() } : {}) });
+        ? { metodoPago: 'mixto', ...(ef > 0 ? { efectivoRecibido: rec } : {}), payments: usadas.map((k) => ({ method: k, amount: monto(k) })), ...(referencia ? { referencia } : {}) }
+        : { metodoPago: metodo, ...(metodo === 'efectivo' ? { efectivoRecibido: rec } : {}), ...(referencia ? { referencia } : {}) });
     } finally { setCobrando(false); }
   };
+  const campoTarjeta = (unico: boolean) => (
+    <Field label="Número de transacción (tarjeta)" opt last={unico} error={unico ? err : undefined} hint="Viene impreso en el voucher de la terminal. Se usa para cotejar el corte de caja.">
+      <input className="mono" value={refTarjeta} maxLength={24} placeholder="Ej. 482913" onChange={(e) => { setRefTarjeta(e.target.value); setErr(''); }} /></Field>
+  );
+  const campoTransf = (unico: boolean) => (
+    <Field label="Número de transacción (transferencia)" opt last={unico} error={unico ? err : undefined} hint="Clave de rastreo o referencia del comprobante. Se usa para cotejar el corte de caja.">
+      <input className="mono" value={ref} maxLength={24} placeholder="Ej. 0042 3381" onChange={(e) => { setRef(e.target.value); setErr(''); }} /></Field>
+  );
   return (
     <Drawer open={open} onClose={onClose} title={titulo} sub={sub} onSubmit={cobrar}
       footer={<>
@@ -90,10 +105,8 @@ export function CobroDrawer({ open, onClose, titulo, sub, total, resumen, onCobr
               <button type="button" key={v} onClick={() => { setRecibido(String(v)); setErr(''); }}>{v === total ? 'Exacto' : money(v)}</button>))}</div>
           </Field>
         )}
-        {metodo === 'transferencia' && (
-          <Field label="Referencia" opt last><input value={ref} placeholder="Ej. 0042 3381" onChange={(e) => setRef(e.target.value)} /></Field>
-        )}
-        {metodo === 'tarjeta' && <p className="shint" style={{ margin: '0 0 14px' }}>Cobra en la terminal y confirma cuando el pago sea aprobado.</p>}
+        {metodo === 'tarjeta' && campoTarjeta(true)}
+        {metodo === 'transferencia' && campoTransf(true)}
         {metodo === 'mixto' && (
           <>
             {PARTES.map(([k, l]) => (
@@ -107,7 +120,8 @@ export function CobroDrawer({ open, onClose, titulo, sub, total, resumen, onCobr
             ))}
             <p className="shint" style={{ margin: '-4px 0 14px', color: restante === 0 ? 'var(--ok)' : restante < 0 ? 'var(--bad)' : undefined }}>
               {restante === 0 ? `Repartido completo: ${money(total)}.` : restante > 0 ? `Falta por repartir: ${money(restante)} de ${money(total)}.` : `Te pasaste por ${money(-restante)}.`}</p>
-            {monto('transferencia') > 0 && <Field label="Referencia de la transferencia" opt><input value={ref} placeholder="Ej. 0042 3381" onChange={(e) => setRef(e.target.value)} /></Field>}
+            {monto('tarjeta') > 0 && campoTarjeta(false)}
+            {monto('transferencia') > 0 && campoTransf(false)}
             {ef > 0 && (
               <Field label="Efectivo recibido" req last>
                 <div className="money big"><span>$</span><input inputMode="decimal" placeholder={String(ef)} value={recibido} onChange={(e) => { setRecibido(e.target.value.replace(/[^\d.]/g, '')); setErr(''); }} /></div>
@@ -159,7 +173,7 @@ export function TicketDialog({ ticket, onClose }: { ticket: Ticket | null; onClo
           {ticket.pagos?.map((p) => <div className="tkr" key={p.metodo}><span style={{ textTransform: 'capitalize' }}>· {p.metodo}</span><b>{money(p.monto)}</b></div>)}
           {ticket.efectivoRecibido != null && <div className="tkr"><span>Recibido</span><b>{money(ticket.efectivoRecibido)}</b></div>}
           {ticket.cambio != null && <div className="tkr"><span>Cambio</span><b>{money(ticket.cambio)}</b></div>}
-          {ticket.referencia && <div className="tkr"><span>Referencia</span><b>{ticket.referencia}</b></div>}
+          {ticket.referencia && <div className="tkr"><span>No. transacción</span><b>{ticket.referencia}</b></div>}
           {ticket.usuario && <div className="tkr"><span>Atendió</span><b>{ticket.usuario}</b></div>}
         </div>
         <div className="btns">

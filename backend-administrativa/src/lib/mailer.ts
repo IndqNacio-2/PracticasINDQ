@@ -1,32 +1,45 @@
-import nodemailer, { type Transporter } from 'nodemailer';
+import nodemailer, { type SendMailOptions, type Transporter } from 'nodemailer';
 
-// Envío de correos por SMTP. Todo sale del .env, así que cambiar de cuenta
-// es editar SMTP_USER / SMTP_PASS / MAIL_FROM y reiniciar el backend.
+// Envío de correos con Gmail. La cuenta sale del .env (NODEMAILER_EMAIL / NODEMAILER_PASSWORD);
+// NODEMAILER_PASSWORD debe ser una "contraseña de aplicación" de Google, no la contraseña normal.
 let transporte: Transporter | null = null;
 
 export function correoConfigurado(): boolean {
-    return Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
+    return Boolean(process.env.NODEMAILER_EMAIL && process.env.NODEMAILER_PASSWORD);
 }
 
 function obtenerTransporte(): Transporter {
     if (!transporte) {
-        const puerto = Number(process.env.SMTP_PORT ?? 587);
         transporte = nodemailer.createTransport({
-            host: process.env.SMTP_HOST,
-            port: puerto,
-            secure: puerto === 465, // 465 = TLS directo; 587 = STARTTLS
-            auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+            service: 'gmail',
+            auth: {
+                user: process.env.NODEMAILER_EMAIL,
+                pass: process.env.NODEMAILER_PASSWORD,
+            },
         });
     }
     return transporte;
 }
 
-export async function enviarCorreo(opciones: { to: string; subject: string; text: string; html: string }): Promise<void> {
+export async function enviarCorreo(opciones: {
+    to: string;
+    subject: string;
+    text?: string;
+    html: string;
+    attachments?: SendMailOptions['attachments'];
+}) {
     if (!correoConfigurado()) {
-        throw new Error('Falta configurar SMTP_HOST, SMTP_USER y SMTP_PASS en el .env');
+        throw new Error('Falta configurar NODEMAILER_EMAIL y NODEMAILER_PASSWORD en el .env');
     }
-    await obtenerTransporte().sendMail({
-        from: process.env.MAIL_FROM || process.env.SMTP_USER,
-        ...opciones,
-    });
+    try {
+        const info = await obtenerTransporte().sendMail({
+            from: `Nuucleo <${process.env.NODEMAILER_EMAIL}>`,
+            ...opciones,
+        });
+        console.log('Correo enviado: %s', info.messageId);
+        return info;
+    } catch (error) {
+        console.error('Error al enviar email:', error);
+        throw error;
+    }
 }

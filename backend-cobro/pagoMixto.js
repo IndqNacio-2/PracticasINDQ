@@ -32,7 +32,8 @@ function validarMixto(body, total) {
     pagos: partes.map((p) => ({ metodo: p.metodo, monto: p.monto / 100 })),
     efectivoRecibido: recibido === null ? null : recibido / 100,
     cambio: recibido === null ? null : (recibido - efectivo) / 100,
-    referencia: vistos.has('transferencia') ? String(body.referencia ?? '').trim() : null,
+    // Números de transacción de la tarjeta y/o la transferencia (para cotejar el corte de caja).
+    referencia: vistos.has('transferencia') || vistos.has('tarjeta') ? String(body.referencia ?? '').trim() : null,
   };
 }
 module.exports = { validarMixto };

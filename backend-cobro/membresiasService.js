@@ -148,7 +148,7 @@ function datosPago(b, monto) {
     return { metodo: 'efectivo', efectivoRecibido: r, cambio: Math.round((r - monto) * 100) / 100, referencia: null, pagos: null };
   }
   return { metodo: b.metodoPago, efectivoRecibido: null, cambio: null,
-    referencia: b.metodoPago === 'transferencia' ? String(b.referencia || '').slice(0, 200) : null, pagos: null };
+    referencia: String(b.referencia || '').trim().slice(0, 200) || null, pagos: null };
 }
 
 // Registra el pago y la compra dentro de la transacción del llamador.
@@ -258,6 +258,7 @@ function registrarRutas(app, pool, adminApi) {
           return { compra, pago, cliente, nuevo: false };
         }
         if (!cliente?.activo) throw fallo('El cliente está inactivo: reactívalo antes de cobrar.');
+        await apartados.validarUnaMembresia(db, a.cliente_id, { excluirApartadoId: a.id });
         const { compra, pago } = await registrarCompra(db, { cliente, solicitudId: a.solicitud_id, membresiaId: a.catalogo_id, opcionId: a.opcion_id,
           condiciones: a.condiciones, inicio: b.fechaInicio || fechaLocal(), cobro: b, usuario: nombrePersonal(req) });
         await db.query(`UPDATE webcobro.membresias_apartadas SET estado = 'cobrada', compra_id = $2, actualizado_en = NOW() WHERE id = $1`, [a.id, compra.id]);
@@ -350,6 +351,7 @@ function registrarRutas(app, pool, adminApi) {
         await db.query('COMMIT');
         return res.json({ compraId: anterior.id, ticket: ticketCompra(anterior, pago, pago.cliente_nombre || cliente.nombre) });
       }
+      await apartados.validarUnaMembresia(db, cliente.id);
       const respuesta = await fetch(`${adminApi}/membresias/${b.membresiaId}`, { headers: { Authorization: req.headers.authorization }, signal: AbortSignal.timeout(8000) });
       if (!respuesta.ok) throw fallo('No se pudo validar la membresía del catálogo.', 503);
       const condiciones = condicionesDe(await respuesta.json(), b.opcionId);

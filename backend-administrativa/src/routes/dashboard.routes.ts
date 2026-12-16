@@ -9,7 +9,7 @@ const router = Router();
 router.use(requireAuth, requireRole('administrador'));
 
 const FECHA = /^\d{4}-\d{2}-\d{2}$/;
-const ZONA = process.env.REPORTES_TZ || 'America/Mexico_City';
+const ZONA = process.env.REPORTES_TZ || 'America/Mazatlan';
 
 // GET /api/dashboard/ingresos?desde=AAAA-MM-DD&hasta=AAAA-MM-DD
 router.get('/ingresos', asyncHandler(async (req, res) => {

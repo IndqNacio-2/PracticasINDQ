@@ -18,7 +18,7 @@
  *
  * Las columnas estado/automatica/referencia y la tabla horario_local las crea db/checador-personal.sql.
  */
-const ZONA = process.env.REPORTES_TZ || 'America/Mexico_City';
+const ZONA = process.env.REPORTES_TZ || 'America/Mazatlan';
 
 const TOLERANCIAS = {
   entrenador: { retardo: 0, falta: 5 },

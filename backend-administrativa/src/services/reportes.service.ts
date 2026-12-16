@@ -13,10 +13,10 @@ import { Usuario } from '../models/Usuarios/usuarios';
 //                             webadministrativa_horarios, enlazado por reservas.horario_id)
 //
 // Los días y las horas se calculan en la zona horaria REPORTES_TZ (por defecto
-// America/Mexico_City) para que "por horario" coincida con la hora local del gimnasio.
+// America/Mazatlan: La Paz, BCS) para que "por horario" coincida con la hora local del gimnasio.
 // =====================================================================
 
-export const ZONA_HORARIA = process.env.REPORTES_TZ || 'America/Mexico_City';
+export const ZONA_HORARIA = process.env.REPORTES_TZ || 'America/Mazatlan';
 const SIN_ENTRENADOR = 'Sin asignar';
 const MAX_DIAS = 366;
 const MAX_TICKETS = 500;
@@ -32,6 +32,7 @@ let pool: Pool | null = null;
 function getPool(): Pool {
     if (!pool) {
         pool = new Pool({
+            options: `-c timezone=${ZONA_HORARIA.replace(/'/g, '')}`,
             host: process.env.POSTGRES_HOST ?? process.env.PG_HOST,
             port: Number(process.env.POSTGRES_PORT ?? process.env.PG_PORT ?? 5432),
             database: process.env.POSTGRES_DB ?? process.env.PG_DB,

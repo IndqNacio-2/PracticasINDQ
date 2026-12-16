@@ -3,10 +3,10 @@ export const DIAS_GENERADOS = 90;
 export const CLASES_RETIRADAS = ['Force Room', 'Reset Room', 'Open Gym'];
 
 export const entrenadores = [
-    { nombre: 'Andrea', apellidos: 'Solís', correo: 'andrea.solis@gymfit.mx', codigoAcceso: 'ENT002' },
-    { nombre: 'Luis', apellidos: 'Herrera', correo: 'luis.herrera@gymfit.mx', codigoAcceso: 'ENT003' },
-    { nombre: 'Paola', apellidos: 'Ibarra', correo: 'paola.ibarra@gymfit.mx', codigoAcceso: 'ENT004' },
-    { nombre: 'Diego', apellidos: 'Mora', correo: 'diego.mora@gymfit.mx', codigoAcceso: 'ENT005' },
+    { nombre: 'Andrea', apellidos: 'Solís', correo: 'andrea.solis@nuucleo.com', codigoAcceso: 'ENT002' },
+    { nombre: 'Luis', apellidos: 'Herrera', correo: 'luis.herrera@nuucleo.com', codigoAcceso: 'ENT003' },
+    { nombre: 'Paola', apellidos: 'Ibarra', correo: 'paola.ibarra@nuucleo.com', codigoAcceso: 'ENT004' },
+    { nombre: 'Diego', apellidos: 'Mora', correo: 'diego.mora@nuucleo.com', codigoAcceso: 'ENT005' },
 ] as const;
 
 export const catalogo = [

@@ -7,7 +7,9 @@ import { Icon } from '../ui/Icon';
 import { Cargando, Drawer, DrawerFooter, EmptyRow, ErrorBox, EstatusSeg, Field, IB, Kpis, PillEstatus, Search, SecHead, Switch, Tabs, useCarga, useFeedback } from '../ui/kit';
 
 export interface Producto { idProducto: string; codigo: string; nombre: string; descripcion: string; categoria: string; precio: number; costo: number; stock: number; stockMinimo: number; estatus: 'activo' | 'inactivo' }
-export interface Movimiento { id: string; idProducto: string | null; nombreProducto: string; categoria: string; tipo: 'entrada' | 'salida' | 'merma'; origen: 'movimiento' | 'venta' | 'merma'; cantidad: number; fechaHora: string; motivo: string; precioUnitario: number | null; registro: string }
+export interface Movimiento { id: string; idProducto: string | null; nombreProducto: string; categoria: string; tipo: 'entrada' | 'salida' | 'merma'; origen: 'movimiento' | 'venta' | 'merma'; cantidad: number; fechaHora: string; motivo: string; precioUnitario: number | null; registro: string;
+  /** Stock del producto antes y después del movimiento (lo calcula el backend con todo el historial). */
+  stockAntes?: number | null; stockDespues?: number | null }
 
 export const CATEGORIAS = ['Suplementos', 'Accesorios', 'Ropa', 'Equipamiento', 'Bebidas', 'Otro'];
 export const tipoMov = (m: Movimiento): 'in' | 'sale' | 'loss' => (m.tipo === 'entrada' ? 'in' : m.tipo === 'merma' ? 'loss' : 'sale');

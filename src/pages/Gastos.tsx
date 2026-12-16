@@ -150,7 +150,9 @@ export default function Gastos() {
               </select>
             </Field>
           </div>
-          <Field label="Comprobante" opt hint="Folio de ticket o factura, si lo hay."><input maxLength={60} placeholder="Ej. F-10293" value={f.comprobante} onChange={(e) => setF({ ...f, comprobante: e.target.value })} /></Field>
+          <Field label={f.metodoPago === 'efectivo' ? 'Comprobante' : 'Número de transacción o comprobante'} opt
+            hint={f.metodoPago === 'efectivo' ? 'Folio de ticket o factura, si lo hay.' : `Número del ${f.metodoPago === 'tarjeta' ? 'voucher de la terminal' : 'comprobante de la transferencia'}, o folio de ticket o factura.`}>
+            <input maxLength={60} placeholder={f.metodoPago === 'efectivo' ? 'Ej. F-10293' : 'Ej. 482913'} value={f.comprobante} onChange={(e) => setF({ ...f, comprobante: e.target.value })} /></Field>
           <Field label="Nota" opt last><textarea rows={2} maxLength={300} value={f.nota} onChange={(e) => setF({ ...f, nota: e.target.value })} /></Field>
         </div>
         {f.metodoPago === 'efectivo'

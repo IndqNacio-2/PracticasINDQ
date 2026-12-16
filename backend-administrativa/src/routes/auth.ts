@@ -97,7 +97,7 @@ router.post('/recuperar', async (req, res) => {
   const correo = typeof req.body?.correo === 'string' ? req.body.correo.trim().toLowerCase() : '';
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(correo)) return res.status(400).json({ message: 'Escribe un correo válido.' });
   if (!correoConfigurado()) {
-    console.error('Recuperación de contraseña: falta configurar SMTP_HOST, SMTP_USER y SMTP_PASS.');
+    console.error('Recuperación de contraseña: falta configurar NODEMAILER_EMAIL y NODEMAILER_PASSWORD.');
     return res.status(503).json({ message: 'El envío de correos no está configurado. Pide al administrador del club que restablezca tu contraseña.' });
   }
 

@@ -15,7 +15,7 @@ const usuariosSeed = [
   {
     nombre: 'Administrador',
     apellidos: 'General',
-    correo: 'admin@gymfit.mx',
+    correo: 'admin@nuucleo.com',
     telefono: '',
     codigoAcceso: 'ADM001',
     rol: 'administrador' as const,
@@ -25,7 +25,7 @@ const usuariosSeed = [
   {
     nombre: 'Vendedor',
     apellidos: 'Punto de Venta',
-    correo: 'vendedor@gymfit.mx',
+    correo: 'vendedor@nuucleo.com',
     telefono: '',
     codigoAcceso: 'VEN001',
     rol: 'vendedor' as const,

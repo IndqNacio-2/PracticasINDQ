@@ -53,9 +53,9 @@ export function crearRutasClientesMovil(pool: Pool, secreto: () => string | unde
             const existente = await db.query('SELECT id FROM webcobro.clientes WHERE LOWER(BTRIM(correo)) = $1', [datos.correo]);
             if (existente.rows.length) throw fallo(409, 'Ya existe un cliente con ese correo. Solicita activar su cuenta, no vuelvas a registrarlo.');
             // Autorregistro completo desde la app (con contraseña). Mismo cliente que ve la web; solo cambia el origen.
-            const r = await db.query(`INSERT INTO webcobro.clientes (nombre, correo, telefono, membresia, enfermedades, lesiones, origen_registro)
-                VALUES ($1, $2, $3, 'Sin membresía', $4::text[], $5::text[], 'app') RETURNING *`,
-            [datos.nombre, datos.correo, datos.telefono ?? '', datos.enfermedades ?? [], datos.lesiones ?? []]);
+            const r = await db.query(`INSERT INTO webcobro.clientes (nombre, correo, telefono, membresia, enfermedades, lesiones, fecha_nacimiento, origen_registro)
+                VALUES ($1, $2, $3, 'Sin membresía', $4::text[], $5::text[], $6::date, 'app') RETURNING *`,
+            [datos.nombre, datos.correo, datos.telefono ?? '', datos.enfermedades ?? [], datos.lesiones ?? [], datos.fecha_nacimiento ?? null]);
             await db.query('INSERT INTO webcobro.clientes_acceso_movil (cliente_id, password_hash) VALUES ($1, $2)', [r.rows[0].id, passwordHash]);
             return r.rows[0];
         });

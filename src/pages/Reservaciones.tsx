@@ -37,7 +37,7 @@ function PickerCliente({ clientes, valor, onChange, excluir, error, label, onReg
 }
 
 type Est = 'pend' | 'conf' | 'asis' | 'noas' | 'canc';
-const RST: Record<Est, string> = { pend: 'Pendiente', conf: 'Confirmada', asis: 'Asistió', noas: 'No asistió', canc: 'Cancelada' };
+const RST: Record<Est, string> = { pend: 'Pendiente', conf: 'Programada', asis: 'Asistió', noas: 'No asistió', canc: 'Cancelada' };
 export const estadoDe = (r: Reservacion): Est =>
   r.estatus === 'cancelada' ? 'canc' : r.estatus === 'no_asistio' ? 'noas' : r.asistenciaConfirmada ? 'asis' : r.estatus === 'confirmada' ? 'conf' : 'pend';
 export const horas = (hc: string) => { const m = hc.match(/\d{1,2}:\d{2}/g) ?? []; return { ini: m[0] ?? '', fin: m[1] ?? '' }; };
