@@ -43,7 +43,7 @@ function CapturaCorte({ area, denominaciones, onEnviado }: { area: AreaCaja; den
     if (errores.length) { toast('Revisa los vouchers', errores[0], 'error'); return; }
     const ok = await confirmar({
       t: '¿Enviar el corte de caja?', icon: 'corte', tono: 'warn', y: 'Sí, enviar corte', n: 'Revisar',
-      p: <>Declaras <b>{money(efectivo)}</b> en efectivo y <b>{money(totalVouchers)}</b> en {llenos.length === 1 ? '1 voucher' : `${llenos.length} vouchers`}. Una vez enviado no se puede modificar.</>,
+      p: <>Declaras <b>{money(efectivo)}</b> en efectivo y <b>{money(totalVouchers)}</b> en {llenos.length === 1 ? '1 voucher' : `${llenos.length} vouchers`}: <b>{money(r2(efectivo + totalVouchers))}</b> en total. Una vez enviado no se puede modificar.</>,
     });
     if (!ok) return;
     setEnviando(true);
@@ -96,6 +96,7 @@ function CapturaCorte({ area, denominaciones, onEnviado }: { area: AreaCaja; den
         <div className="nu-tot">
           <div><span>Total de efectivo</span><b>{money(efectivo)}</b></div>
           <div><span>Total de vouchers</span><b>{money(totalVouchers)}</b></div>
+          <div className="big"><span>Total recibido (efectivo + vouchers)</span><b>{money(r2(efectivo + totalVouchers))}</b></div>
         </div>
         <button className="btn acc wide" style={{ marginTop: 16 }} disabled={enviando} onClick={enviar}>
           {enviando ? <span className="nu-spin" /> : <Icon n="enviar" w={2.2} />}Enviar corte de caja</button>
@@ -170,6 +171,18 @@ function ReporteDetalle({ id, denominaciones, onVolver }: { id: string; denomina
                 </div>
               </div>
             </div>
+            {!!c.cobros?.length && <>
+              <SecHead title={`Cobros incluidos (${c.cobros.length})`} />
+              <table className="htab"><thead><tr><th>Fecha</th><th>Folio</th><th>Concepto</th><th>Forma de pago</th><th className="r">Efectivo</th><th className="r">Tarjeta</th><th className="r">Transferencia</th><th className="r">Total</th></tr></thead><tbody>
+                {c.cobros.map((x) => <tr className="r" key={x.folio}><td className="dt"><b>{fechaCorta(x.fecha)}</b><small>{horaDe(x.fecha)}</small></td>
+                  <td className="mono">{x.folio}</td><td>{x.concepto}</td>
+                  <td>{x.metodo === 'mixto' ? 'Varios métodos' : x.metodo.charAt(0).toUpperCase() + x.metodo.slice(1)}{x.referencia && <small style={{ display: 'block', color: 'var(--ink3)' }}>Ref. {x.referencia}</small>}</td>
+                  {([x.efectivo, x.tarjeta, x.transferencia] as number[]).map((m, k) => <td className="num" key={k} style={m ? undefined : { color: 'var(--ink3)' }}>{m ? money(m) : '—'}</td>)}
+                  <td className="num" style={{ fontWeight: 700 }}>{money(x.total)}</td></tr>)}
+                <tr className="r"><td colSpan={4}><b>Total</b></td>
+                  {(['efectivo', 'tarjeta', 'transferencia', 'total'] as const).map((k) => <td className="num" key={k} style={{ fontWeight: 700 }}>{money(r2(c.cobros!.reduce((a, x) => a + x[k], 0)))}</td>)}</tr>
+              </tbody></table>
+            </>}
             {!!c.movimientos?.length && <>
               <SecHead title="Gastos y otros ingresos incluidos" />
               <table className="htab"><thead><tr><th>Fecha</th><th>Concepto</th><th>Método</th><th>Registró</th><th className="r">Monto</th></tr></thead><tbody>
@@ -224,6 +237,7 @@ function Reportes({ onVer }: { onVer: (id: string) => void }) {
             <div className="nu-tot">
               <div><span>Ventas en efectivo</span><b>{money(e.ventas.efectivo)}</b></div>
               <div><span>Ventas con tarjeta</span><b>{money(e.ventas.tarjeta)}</b></div>
+              {e.ventas.transferencia > 0 && <div><span>Transferencias (no entran en caja)</span><b>{money(e.ventas.transferencia)}</b></div>}
               <div><span>Otros ingresos / Gastos</span><b>+{money(e.ingresos.efectivo + e.ingresos.tarjeta)} / −{money(e.gastos.efectivo)}</b></div>
               <div className="big"><span>Total en el sistema</span><b>{money(r2(e.ventas.efectivo + e.ventas.tarjeta + e.ingresos.efectivo + e.ingresos.tarjeta - e.gastos.efectivo))}</b></div>
             </div>
@@ -279,7 +293,7 @@ export default function Corte() {
         <section className="dc" style={{ marginBottom: 22 }}>
           <div className="nu-recibo"><div className="ok"><Icon n="check" w={2.4} /></div>
             <h4>Corte {recibo.folio} enviado</h4>
-            <p>{recibo.areaNombre} · {fechaHora(recibo.fecha)} · Reportaste {money(recibo.declarado.efectivo)} en efectivo y {money(recibo.declarado.vouchers)} en vouchers.</p>
+            <p>{recibo.areaNombre} · {fechaHora(recibo.fecha)} · Reportaste {money(recibo.declarado.efectivo)} en efectivo y {money(recibo.declarado.vouchers)} en vouchers: <b>{money(r2(recibo.declarado.efectivo + recibo.declarado.vouchers))}</b> en total.</p>
             <p style={{ marginTop: 6 }}>La administración revisa el resultado.</p>
             <button className="btn glass" style={{ marginTop: 14 }} onClick={() => setRecibo(null)}>Hacer otro corte</button></div>
         </section>

@@ -9,10 +9,22 @@ export function normalizarCliente(body: unknown, parcial = false): Record<string
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('Se esperaba un objeto JSON.');
     const b = body as Record<string, unknown>;
     const datos: Record<string, unknown> = {};
+    // fechaNacimiento solo se acepta en el registro (parcial = false), no al editar el perfil.
+    const permitidos = ['nombre', 'apellidos', 'correo', 'telefono', 'enfermedades', 'lesiones', 'perfilSalud', 'password', 'confirmarPassword', ...(parcial ? [] : ['fechaNacimiento'])];
     for (const campo of Object.keys(b)) {
-        if (!['nombre', 'apellidos', 'correo', 'telefono', 'enfermedades', 'lesiones', 'perfilSalud', 'password', 'confirmarPassword'].includes(campo)) {
+        if (!permitidos.includes(campo)) {
             throw new Error(`El campo ${campo} no se puede modificar desde el móvil.`);
         }
+    }
+    if (!parcial && b.fechaNacimiento !== undefined && b.fechaNacimiento !== null && b.fechaNacimiento !== '') {
+        const f = b.fechaNacimiento;
+        const fecha = typeof f === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(f) ? new Date(`${f}T12:00:00`) : null;
+        const hoy = new Date();
+        const hoyISO = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-${String(hoy.getDate()).padStart(2, '0')}`;
+        if (!fecha || Number.isNaN(fecha.getTime()) || fecha.toISOString().slice(0, 10) !== f || (f as string) > hoyISO) {
+            throw new Error('La fecha de nacimiento no es válida o está en el futuro (formato AAAA-MM-DD).');
+        }
+        datos.fecha_nacimiento = f;
     }
     if (!parcial || b.nombre !== undefined || b.apellidos !== undefined) {
         if (typeof b.nombre !== 'string' || !esNombreValido(b.nombre)) throw new Error('El nombre debe contener al menos 3 letras y solo admite letras y espacios.');

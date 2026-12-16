@@ -50,7 +50,7 @@ export default function VentaPage() {
       const r = await pos.post<{ sale: Venta }>('/api/sales', {
         items: items.map((x) => ({ productId: x.p.id, quantity: x.n })), discount: descuento, paymentMethod: pg.metodoPago,
         ...(pg.efectivoRecibido !== undefined && (pg.metodoPago === 'efectivo' || pg.metodoPago === 'mixto') ? { cashReceived: pg.efectivoRecibido } : {}),
-        ...(pg.referencia && (pg.metodoPago === 'transferencia' || pg.metodoPago === 'mixto') ? { transferRef: pg.referencia } : {}),
+        ...(pg.referencia && pg.metodoPago !== 'efectivo' ? { transferRef: pg.referencia } : {}),
         // Varios métodos: el desglose (2 o 3 métodos) suma el total de la venta.
         ...(pg.metodoPago === 'mixto' ? { payments: pg.payments } : {}),
       });

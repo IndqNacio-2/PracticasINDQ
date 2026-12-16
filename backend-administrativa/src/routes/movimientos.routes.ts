@@ -34,6 +34,8 @@ const aMovimiento = (r: any, nombres: Map<string, string> = new Map()) => ({
     fechaHora: new Date(r.created_at).toISOString(),
     motivo: r.reason ?? '',
     precioUnitario: r.unit_price === null || r.unit_price === undefined ? null : Number(r.unit_price),
+    stockDespues: r.stock_despues === null || r.stock_despues === undefined ? null : Number(r.stock_despues),
+    stockAntes: r.stock_despues === null || r.stock_despues === undefined ? null : Number(r.stock_despues) - Number(r.delta),
     registro: nombres.get(String(r.registered_by ?? '')) ?? (isValidObjectId(String(r.registered_by ?? '')) ? '' : String(r.registered_by ?? '')),
 });
 
@@ -45,8 +47,11 @@ router.get('/', acceso, asyncHandler(async (req, res) => {
     const pedido = Number(req.query.limit);
     const limit = Number.isInteger(pedido) && pedido > 0 ? Math.min(pedido, 2000) : 20;
     const desde = typeof req.query.desde === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.desde) ? req.query.desde : '1970-01-01';
+    // Stock antes/después de cada movimiento: se calcula aquí sobre TODO el historial (ventas incluidas),
+    // restando al stock actual lo que movieron los registros posteriores. Así el vendedor también lo ve
+    // correcto aunque no reciba las ventas del punto de venta.
     const r = await pool.query(
-        `SELECT * FROM (
+        `WITH t AS (
             SELECT 'm' || m.id AS id, m.product_id, p.name AS nombre, p.category AS categoria, m.type, 'movimiento' AS origen,
                    m.quantity, m.reason, m.created_at, (to_jsonb(m) ->> 'registered_by') AS registered_by, NULL::numeric AS unit_price
               FROM webpontoventa.inventory_movements m JOIN webpontoventa.products p ON p.id = m.product_id
@@ -61,7 +66,14 @@ router.get('/', acceso, asyncHandler(async (req, res) => {
                    w.quantity, TRIM(w.reason || CASE WHEN COALESCE(w.observations, '') <> '' THEN ' · ' || w.observations ELSE '' END), w.created_at,
                    (to_jsonb(w) ->> 'registered_by'), NULL
               FROM webpontoventa.waste_records w JOIN webpontoventa.products p ON p.id = w.product_id
-         ) t
+         ), s AS (
+            SELECT t.*, CASE WHEN t.type = 'entrada' THEN t.quantity ELSE -t.quantity END AS delta,
+                   pa.stock - COALESCE(SUM(CASE WHEN t.type = 'entrada' THEN t.quantity ELSE -t.quantity END)
+                       OVER (PARTITION BY t.product_id ORDER BY t.created_at DESC, t.id DESC
+                             ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS stock_despues
+              FROM t LEFT JOIN webpontoventa.products pa ON pa.id = t.product_id
+         )
+         SELECT * FROM s t
          WHERE t.created_at >= $2::date
            -- Solo el administrador ve las ventas del punto de venta; los demás, los movimientos de este módulo.
            AND ($3::boolean OR t.origen <> 'venta')
@@ -105,7 +117,7 @@ router.post('/', acceso, asyncHandler(async (req, res) => {
         await cx.query('COMMIT');
         const nombres = await nombresDeUsuarios([req.auth!.id]);
         res.status(201).json({
-            movimiento: aMovimiento({ ...m.rows[0], nombre: u.rows[0].name }, nombres),
+            movimiento: aMovimiento({ ...m.rows[0], nombre: u.rows[0].name, stock_despues: aProducto(u.rows[0]).stock, delta }, nombres),
             producto: aProducto(u.rows[0]),
         });
     } catch (err) {
