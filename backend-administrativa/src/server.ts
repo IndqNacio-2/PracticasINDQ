@@ -82,7 +82,7 @@ export default app;
 
 connectDB()
   .then(() => {
-    iniciarMantenimientoHorizonte();
+    // iniciarMantenimientoHorizonte();
     if (process.env.GATEWAY_MODE) {
       console.log('API administrativa conectada a MongoDB (gateway unificado)');
       return;
