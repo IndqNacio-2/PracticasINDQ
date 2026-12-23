@@ -12,8 +12,8 @@ import { correoConfigurado, enviarCorreo } from '../lib/mailer';
  *   /api/caja/movimientos   gastos y otros ingresos de la caja (los registra el personal del área)
  *   /api/cortes             corte de caja A CIEGAS
  *
- * Corte a ciegas: quien lo hace solo declara lo que tiene (conteo por denominación y vouchers de
- * tarjeta). El servidor suma lo pendiente de corte de esa caja (ventas, gastos y otros ingresos),
+ * Corte a ciegas: quien lo hace solo declara lo que tiene (conteo por denominación, vouchers de
+ * tarjeta y comprobantes de transferencia). El servidor suma lo pendiente de corte de esa caja (ventas, gastos y otros ingresos),
  * compara, guarda el reporte y avisa por correo a los administradores. La respuesta a quien lo
  * hizo NUNCA incluye lo esperado ni la diferencia: eso solo lo ve un administrador.
  */
@@ -63,29 +63,38 @@ export function validarDeclaracion(body: any) {
         denominaciones[clave] = n;
         efectivo += Math.round(valor * 100) * n;
     }
-    const lista = body?.vouchers ?? [];
-    if (!Array.isArray(lista) || lista.length > 300) throw fallo(400, 'La lista de vouchers no es válida.');
+    const vouchers = comprobantes(body?.vouchers, 'Voucher', 'vouchers');
+    // Cada transferencia recibida se captura con su importe y número de referencia, como un voucher.
+    const transferencias = comprobantes(body?.transferencias, 'Transferencia', 'transferencias');
+    const suma = (l: { monto: number }[]) => l.reduce((a, v) => a + centavos(v.monto), 0);
+    return { denominaciones, efectivo, vouchers, totalVouchers: suma(vouchers), transferencias, totalTransferencias: suma(transferencias), nota: texto(body?.nota, 300) };
+}
+
+/** Valida una lista de comprobantes (vouchers o transferencias): importe y número de operación únicos. */
+function comprobantes(valor: unknown, etiqueta: string, plural: string): { monto: number; operacion: string }[] {
+    const lista = valor ?? [];
+    if (!Array.isArray(lista) || lista.length > 300) throw fallo(400, `La lista de ${plural} no es válida.`);
     const operaciones = new Set<string>();
-    const vouchers = lista.map((v: any, i: number) => {
+    return lista.map((v: any, i: number) => {
         const monto = typeof v?.monto === 'number' || typeof v?.monto === 'string' ? String(v.monto).trim() : '';
-        if (!/^\d+(\.\d{1,2})?$/.test(monto) || Number(monto) <= 0 || Number(monto) > 999999) throw fallo(400, `Voucher ${i + 1}: escribe un monto mayor a 0 con hasta dos decimales.`);
+        if (!/^\d+(\.\d{1,2})?$/.test(monto) || Number(monto) <= 0 || Number(monto) > 999999) throw fallo(400, `${etiqueta} ${i + 1}: escribe un monto mayor a 0 con hasta dos decimales.`);
         const operacion = texto(v?.operacion, 40);
-        if (!/^[0-9A-Za-z-]{2,40}$/.test(operacion)) throw fallo(400, `Voucher ${i + 1}: escribe el número de operación (solo letras, números y guiones).`);
-        if (operaciones.has(operacion.toUpperCase())) throw fallo(400, `El número de operación ${operacion} está repetido.`);
+        if (!/^[0-9A-Za-z-]{2,40}$/.test(operacion)) throw fallo(400, `${etiqueta} ${i + 1}: escribe el número de operación (solo letras, números y guiones).`);
+        if (operaciones.has(operacion.toUpperCase())) throw fallo(400, `El número de operación ${operacion} está repetido en ${plural}.`);
         operaciones.add(operacion.toUpperCase());
         return { monto: Number(monto), operacion };
     });
-    const totalVouchers = vouchers.reduce((a: number, v: { monto: number }) => a + centavos(v.monto), 0);
-    return { denominaciones, efectivo, vouchers, totalVouchers, nota: texto(body?.nota, 300) };
 }
 
 /** Comparación del sistema contra lo declarado (todo en centavos). */
-export function comparar(ventas: ReturnType<typeof porMetodo>, gastos: ReturnType<typeof porMetodo>, ingresos: ReturnType<typeof porMetodo>, declarado: { efectivo: number; totalVouchers: number }) {
+export function comparar(ventas: ReturnType<typeof porMetodo>, gastos: ReturnType<typeof porMetodo>, ingresos: ReturnType<typeof porMetodo>, declarado: { efectivo: number; totalVouchers: number; totalTransferencias?: number }) {
     const efectivoEsperado = ventas.efectivo + ingresos.efectivo - gastos.efectivo;
     const vouchersEsperado = ventas.tarjeta + ingresos.tarjeta;
+    const transferenciasEsperado = ventas.transferencia + ingresos.transferencia;
     const difEfectivo = declarado.efectivo - efectivoEsperado;
     const difVouchers = declarado.totalVouchers - vouchersEsperado;
-    return { efectivoEsperado, vouchersEsperado, difEfectivo, difVouchers, difTotal: difEfectivo + difVouchers };
+    const difTransferencias = (declarado.totalTransferencias ?? 0) - transferenciasEsperado;
+    return { efectivoEsperado, vouchersEsperado, transferenciasEsperado, difEfectivo, difVouchers, difTransferencias, difTotal: difEfectivo + difVouchers + difTransferencias };
 }
 
 // Errores con estado propio (fallo) y tablas faltantes; el resto va al manejador compartido.
@@ -161,23 +170,28 @@ export async function pendientes(db: PoolClient, area: Area) {
 const COLUMNAS_CORTE = `id, folio, area, registrado_por, registrado_nombre, denominaciones, vouchers, efectivo_declarado::float8 AS efectivo_declarado,
     vouchers_declarado::float8 AS vouchers_declarado, sistema, efectivo_esperado::float8 AS efectivo_esperado, vouchers_esperado::float8 AS vouchers_esperado,
     diferencia_efectivo::float8 AS diferencia_efectivo, diferencia_vouchers::float8 AS diferencia_vouchers, diferencia_total::float8 AS diferencia_total,
-    nota, desde, creado_en, correo_enviado`;
+    nota, desde, creado_en, correo_enviado, transferencias, transferencias_declarado::float8 AS transferencias_declarado,
+    transferencias_esperado::float8 AS transferencias_esperado, diferencia_transferencias::float8 AS diferencia_transferencias`;
+// Cortes anteriores a las transferencias no las tienen: cuentan como 0.
+const num = (v: unknown) => Number(v ?? 0);
 
 // Reporte completo (solo administradores).
 const aReporte = (c: any) => ({
     idCorte: String(c.id), folio: c.folio, area: c.area, areaNombre: AREAS[c.area as Area],
     fecha: new Date(c.creado_en).toISOString(), desde: c.desde ? new Date(c.desde).toISOString() : null,
     registradoPor: c.registrado_por, registradoNombre: c.registrado_nombre, nota: c.nota,
-    declarado: { efectivo: c.efectivo_declarado, vouchers: c.vouchers_declarado, denominaciones: c.denominaciones, listaVouchers: c.vouchers },
+    declarado: { efectivo: c.efectivo_declarado, vouchers: c.vouchers_declarado, transferencias: num(c.transferencias_declarado),
+        denominaciones: c.denominaciones, listaVouchers: c.vouchers, listaTransferencias: c.transferencias ?? [] },
     sistema: c.sistema,
-    esperado: { efectivo: c.efectivo_esperado, vouchers: c.vouchers_esperado },
-    diferencia: { efectivo: c.diferencia_efectivo, vouchers: c.diferencia_vouchers, total: c.diferencia_total },
+    esperado: { efectivo: c.efectivo_esperado, vouchers: c.vouchers_esperado, transferencias: num(c.transferencias_esperado) },
+    diferencia: { efectivo: c.diferencia_efectivo, vouchers: c.diferencia_vouchers, transferencias: num(c.diferencia_transferencias), total: c.diferencia_total },
     correoEnviado: c.correo_enviado,
 });
 // Lo único que ve quien hizo el corte: lo que él mismo declaró.
 const aRecibo = (c: any) => ({
     idCorte: String(c.id), folio: c.folio, area: c.area, areaNombre: AREAS[c.area as Area], fecha: new Date(c.creado_en).toISOString(),
-    declarado: { efectivo: c.efectivo_declarado, vouchers: c.vouchers_declarado, cantidadVouchers: Array.isArray(c.vouchers) ? c.vouchers.length : 0 },
+    declarado: { efectivo: c.efectivo_declarado, vouchers: c.vouchers_declarado, cantidadVouchers: Array.isArray(c.vouchers) ? c.vouchers.length : 0,
+        transferencias: num(c.transferencias_declarado), cantidadTransferencias: Array.isArray(c.transferencias) ? c.transferencias.length : 0 },
 });
 
 async function avisarAdministradores(pool: Pool, corte: any) {
@@ -195,10 +209,12 @@ async function avisarAdministradores(pool: Pool, corte: any) {
     const textoPlano = `El usuario ${quien} hizo un corte de caja de ${AREAS[corte.area as Area]} (${corte.folio}) el ${fecha} y ${resultado}.\n`
         + `Efectivo: declarado ${money(corte.efectivo_declarado)}, esperado ${money(corte.efectivo_esperado)}.\n`
         + `Vouchers: declarado ${money(corte.vouchers_declarado)}, esperado ${money(corte.vouchers_esperado)}.\n`
+        + `Transferencias: declarado ${money(num(corte.transferencias_declarado))}, esperado ${money(num(corte.transferencias_esperado))}.\n`
         + 'Consulta el detalle en Corte de caja > Reportes.';
     const html = `<p>El usuario <b>${escapar(quien)}</b> hizo un corte de caja de <b>${AREAS[corte.area as Area]}</b> (${corte.folio}) el ${fecha} y <b>${resultado}</b>.</p>`
         + `<table style="border-collapse:collapse;font-size:14px"><tr><th></th><th style="padding:4px 12px;text-align:right">Declarado</th><th style="text-align:right">Sistema</th></tr>`
         + fila('Efectivo', corte.efectivo_declarado, corte.efectivo_esperado) + fila('Vouchers (tarjeta)', corte.vouchers_declarado, corte.vouchers_esperado)
+        + fila('Transferencias', num(corte.transferencias_declarado), num(corte.transferencias_esperado))
         + `</table><p>Consulta el detalle en <b>Corte de caja &gt; Reportes</b>.</p>`;
     let enviado = false;
     for (const to of destinos) {
@@ -238,11 +254,13 @@ export function crearRutasCortes(pool: Pool) {
             const sistema = { ventas: aPesos(p.resumen.ventas), gastos: aPesos(p.resumen.gastos), ingresos: aPesos(p.resumen.ingresos), porUsuario: p.porUsuario };
             corte = (await db.query(`INSERT INTO webcobro.cortes_caja (folio, area, registrado_por, registrado_nombre, denominaciones, vouchers,
                     efectivo_declarado, vouchers_declarado, sistema, efectivo_esperado, vouchers_esperado,
-                    diferencia_efectivo, diferencia_vouchers, diferencia_total, nota, desde)
-                VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, $15, $16) RETURNING ${COLUMNAS_CORTE}`,
+                    diferencia_efectivo, diferencia_vouchers, diferencia_total, nota, desde,
+                    transferencias, transferencias_declarado, transferencias_esperado, diferencia_transferencias)
+                VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18, $19, $20) RETURNING ${COLUMNAS_CORTE}`,
             [folio, area, req.auth!.id, nombre, JSON.stringify(declarado.denominaciones), JSON.stringify(declarado.vouchers),
                 pesos(declarado.efectivo), pesos(declarado.totalVouchers), JSON.stringify(sistema), pesos(c.efectivoEsperado), pesos(c.vouchersEsperado),
-                pesos(c.difEfectivo), pesos(c.difVouchers), pesos(c.difTotal), declarado.nota, anterior])).rows[0];
+                pesos(c.difEfectivo), pesos(c.difVouchers), pesos(c.difTotal), declarado.nota, anterior,
+                JSON.stringify(declarado.transferencias), pesos(declarado.totalTransferencias), pesos(c.transferenciasEsperado), pesos(c.difTransferencias)])).rows[0];
             const ids = p.ventas.map((v) => v.id);
             if (ids.length) {
                 await db.query(area === 'recepcion'

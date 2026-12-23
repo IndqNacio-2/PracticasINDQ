@@ -9,7 +9,8 @@ import { Cargando, EmptyRow, ErrorBox, IB, Kpis, Periodo, SecHead, Tabs, useCarg
 /*
  * Corte de caja A CIEGAS.
  *  - Recepción y punto de venta: cada uno cuenta SU caja (compartida por el personal del área).
- *    Solo captura lo que tiene: piezas por denominación y vouchers de tarjeta. Nunca ve ventas,
+ *    Solo captura lo que tiene: piezas por denominación, vouchers de tarjeta y comprobantes de
+ *    transferencia. Nunca ve ventas,
  *    lo esperado ni la diferencia.
  *  - Administrador: ve el reporte de cada corte (lo registrado en el sistema contra lo capturado)
  *    y también puede hacer un corte de cualquier caja.
@@ -19,6 +20,34 @@ const r2 = (n: number) => Math.round(n * 100) / 100;
 const etiquetaDen = (d: Denominacion) => money(d.valor);
 interface Voucher { monto: string; operacion: string }
 const vacio = (): Voucher => ({ monto: '', operacion: '' });
+const conDatos = (l: Voucher[]) => l.filter((v) => v.monto !== '' || v.operacion !== '');
+const sumaLista = (l: Voucher[]) => r2(l.reduce((a, v) => a + Number(v.monto || 0), 0));
+const erroresLista = (l: Voucher[], etiqueta: string) => l.map((v, i) => (!/^\d+(\.\d{1,2})?$/.test(v.monto) || Number(v.monto) <= 0 ? `${etiqueta} ${i + 1}: escribe el monto.`
+  : !/^[0-9A-Za-z-]{2,40}$/.test(v.operacion.trim()) ? `${etiqueta} ${i + 1}: escribe el número de ${etiqueta === 'Voucher' ? 'transacción' : 'referencia'}.` : '')).filter(Boolean);
+const cuenta = (n: number, uno: string, varios: string) => (n === 1 ? `1 ${uno}` : `${n} ${varios}`);
+
+/** Lista editable de comprobantes (vouchers de tarjeta o transferencias): importe + número de operación. */
+function ListaComprobantes({ items, onChange, etiqueta, placeholder, vacioTexto, agregarTexto }: {
+  items: Voucher[]; onChange: (l: Voucher[]) => void; etiqueta: string; placeholder: string; vacioTexto: string; agregarTexto: string;
+}) {
+  const cambiar = (i: number, campo: keyof Voucher, valor: string) => onChange(items.map((x, k) => (k === i ? { ...x, [campo]: valor } : x)));
+  const nombre = etiqueta.toLowerCase();
+  return (
+    <>
+      {items.length ? items.map((v, i) => (
+        <div className="nu-vou" key={i}>
+          <small>{i + 1}</small>
+          <div className="money"><span>$</span><input inputMode="decimal" placeholder="Importe" aria-label={`Importe de ${nombre} ${i + 1}`} value={v.monto}
+            onChange={(e) => cambiar(i, 'monto', e.target.value.replace(/[^\d.]/g, ''))} /></div>
+          <input placeholder={placeholder} aria-label={`${placeholder} de ${nombre} ${i + 1}`} value={v.operacion} maxLength={40}
+            onChange={(e) => cambiar(i, 'operacion', e.target.value.replace(/[^0-9A-Za-z-]/g, ''))} />
+          <IB icon="basura" kind="off" tip={`Quitar ${nombre}`} label={`Quitar ${nombre} ${i + 1}`} onClick={() => onChange(items.filter((_, k) => k !== i))} />
+        </div>
+      )) : <div className="dempty" style={{ marginBottom: 10 }}>{vacioTexto}</div>}
+      <button type="button" className="btn glass" style={{ marginTop: 4 }} onClick={() => onChange([...items, vacio()])}><Icon n="mas" />{agregarTexto}</button>
+    </>
+  );
+}
 
 const tonoDif = (n: number) => (n === 0 ? 'ok' : n < 0 ? 'bad' : 'warn');
 const resultado = (n: number) => (n === 0 ? 'Cuadró' : n < 0 ? `Faltante de ${money(-n)}` : `Sobrante de ${money(n)}`);
@@ -30,20 +59,25 @@ function CapturaCorte({ area, denominaciones, onEnviado }: { area: AreaCaja; den
   const { toast, confirmar } = useFeedback();
   const [piezas, setPiezas] = useState<Record<string, string>>({});
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
+  const [transferencias, setTransferencias] = useState<Voucher[]>([]);
   const [nota, setNota] = useState('');
   const [enviando, setEnviando] = useState(false);
 
   const efectivo = r2(denominaciones.reduce((a, d) => a + d.valor * Number(piezas[d.clave] || 0), 0));
-  const llenos = vouchers.filter((v) => v.monto !== '' || v.operacion !== '');
-  const totalVouchers = r2(llenos.reduce((a, v) => a + Number(v.monto || 0), 0));
+  const llenos = conDatos(vouchers);
+  const totalVouchers = sumaLista(llenos);
+  const transLlenas = conDatos(transferencias);
+  const totalTransferencias = sumaLista(transLlenas);
+  const totalRecibido = r2(efectivo + totalVouchers + totalTransferencias);
 
   const enviar = async () => {
-    const errores = llenos.map((v, i) => (!/^\d+(\.\d{1,2})?$/.test(v.monto) || Number(v.monto) <= 0 ? `Voucher ${i + 1}: escribe el monto.`
-      : !/^[0-9A-Za-z-]{2,40}$/.test(v.operacion.trim()) ? `Voucher ${i + 1}: escribe el número de transacción.` : '')).filter(Boolean);
-    if (errores.length) { toast('Revisa los vouchers', errores[0], 'error'); return; }
+    const errV = erroresLista(llenos, 'Voucher');
+    if (errV.length) { toast('Revisa los vouchers', errV[0], 'error'); return; }
+    const errT = erroresLista(transLlenas, 'Transferencia');
+    if (errT.length) { toast('Revisa las transferencias', errT[0], 'error'); return; }
     const ok = await confirmar({
       t: '¿Enviar el corte de caja?', icon: 'corte', tono: 'warn', y: 'Sí, enviar corte', n: 'Revisar',
-      p: <>Declaras <b>{money(efectivo)}</b> en efectivo y <b>{money(totalVouchers)}</b> en {llenos.length === 1 ? '1 voucher' : `${llenos.length} vouchers`}: <b>{money(r2(efectivo + totalVouchers))}</b> en total. Una vez enviado no se puede modificar.</>,
+      p: <>Declaras <b>{money(efectivo)}</b> en efectivo, <b>{money(totalVouchers)}</b> en {cuenta(llenos.length, 'voucher', 'vouchers')} y <b>{money(totalTransferencias)}</b> en {cuenta(transLlenas.length, 'transferencia', 'transferencias')}: <b>{money(totalRecibido)}</b> en total. Una vez enviado no se puede modificar.</>,
     });
     if (!ok) return;
     setEnviando(true);
@@ -52,8 +86,9 @@ function CapturaCorte({ area, denominaciones, onEnviado }: { area: AreaCaja; den
         area, nota: nota.trim(),
         denominaciones: Object.fromEntries(denominaciones.map((d) => [d.clave, Number(piezas[d.clave] || 0)])),
         vouchers: llenos.map((v) => ({ monto: v.monto, operacion: v.operacion.trim() })),
+        transferencias: transLlenas.map((v) => ({ monto: v.monto, operacion: v.operacion.trim() })),
       });
-      setPiezas({}); setVouchers([]); setNota('');
+      setPiezas({}); setVouchers([]); setTransferencias([]); setNota('');
       onEnviado(r);
     } catch (e) { toast('No se pudo enviar el corte', mensajeError(e), 'error'); }
     finally { setEnviando(false); }
@@ -80,23 +115,19 @@ function CapturaCorte({ area, denominaciones, onEnviado }: { area: AreaCaja; den
       <section className="dc">
         <div className="dsech"><h3 className="dih"><span className="si"><Icon n="tarjeta" /></span>Vouchers</h3><span className="dcount">{llenos.length}</span></div>
         <p className="shint" style={{ margin: '0 0 12px' }}>Registra cada voucher de tarjeta con su importe y número de transacción: sirven para cotejar los recibos.</p>
-        {vouchers.length ? vouchers.map((v, i) => (
-          <div className="nu-vou" key={i}>
-            <small>{i + 1}</small>
-            <div className="money"><span>$</span><input inputMode="decimal" placeholder="Importe" aria-label={`Importe del voucher ${i + 1}`} value={v.monto}
-              onChange={(e) => setVouchers(vouchers.map((x, k) => (k === i ? { ...x, monto: e.target.value.replace(/[^\d.]/g, '') } : x)))} /></div>
-            <input placeholder="# Transacción" aria-label={`Número de transacción del voucher ${i + 1}`} value={v.operacion} maxLength={40}
-              onChange={(e) => setVouchers(vouchers.map((x, k) => (k === i ? { ...x, operacion: e.target.value.replace(/[^0-9A-Za-z-]/g, '') } : x)))} />
-            <IB icon="basura" kind="off" tip="Quitar voucher" label={`Quitar voucher ${i + 1}`} onClick={() => setVouchers(vouchers.filter((_, k) => k !== i))} />
-          </div>
-        )) : <div className="dempty" style={{ marginBottom: 10 }}>Sin vouchers. Agrega uno por cada recibo de tarjeta.</div>}
-        <button type="button" className="btn glass" style={{ marginTop: 4 }} onClick={() => setVouchers([...vouchers, vacio()])}><Icon n="mas" />Agregar voucher</button>
+        <ListaComprobantes items={vouchers} onChange={setVouchers} etiqueta="Voucher" placeholder="# Transacción"
+          vacioTexto="Sin vouchers. Agrega uno por cada recibo de tarjeta." agregarTexto="Agregar voucher" />
+        <div className="dsech" style={{ marginTop: 22 }}><h3 className="dih"><span className="si"><Icon n="transferencia" /></span>Transferencias</h3><span className="dcount">{transLlenas.length}</span></div>
+        <p className="shint" style={{ margin: '0 0 12px' }}>Registra cada transferencia recibida con su importe y número de referencia del comprobante.</p>
+        <ListaComprobantes items={transferencias} onChange={setTransferencias} etiqueta="Transferencia" placeholder="# Referencia"
+          vacioTexto="Sin transferencias. Agrega una por cada comprobante." agregarTexto="Agregar transferencia" />
         <div className="fld" style={{ marginTop: 16 }}><label>Nota <span className="opt">(opcional)</span></label>
           <textarea rows={2} maxLength={300} placeholder="Algo que la administración deba saber de este corte" value={nota} onChange={(e) => setNota(e.target.value)} /></div>
         <div className="nu-tot">
           <div><span>Total de efectivo</span><b>{money(efectivo)}</b></div>
           <div><span>Total de vouchers</span><b>{money(totalVouchers)}</b></div>
-          <div className="big"><span>Total recibido (efectivo + vouchers)</span><b>{money(r2(efectivo + totalVouchers))}</b></div>
+          <div><span>Total de transferencias</span><b>{money(totalTransferencias)}</b></div>
+          <div className="big"><span>Total recibido (efectivo + vouchers + transferencias)</span><b>{money(totalRecibido)}</b></div>
         </div>
         <button className="btn acc wide" style={{ marginTop: 16 }} disabled={enviando} onClick={enviar}>
           {enviando ? <span className="nu-spin" /> : <Icon n="enviar" w={2.2} />}Enviar corte de caja</button>
@@ -121,10 +152,11 @@ function ReporteDetalle({ id, denominaciones, onVolver }: { id: string; denomina
       </div>
       {loading ? <div className="dempty"><span className="nu-spin" />Cargando…</div> : error ? <ErrorBox mensaje={error} /> : c && (() => {
         const v = c.sistema.ventas, g = c.sistema.gastos, i = c.sistema.ingresos;
-        const enCaja = r2(v.efectivo + v.tarjeta);
-        const otrosIngresos = r2(i.efectivo + i.tarjeta);
-        const totalSistema = r2(c.esperado.efectivo + c.esperado.vouchers);
-        const totalReporte = r2(c.declarado.efectivo + c.declarado.vouchers);
+        const enCaja = r2(v.efectivo + v.tarjeta + v.transferencia);
+        const otrosIngresos = r2(i.efectivo + i.tarjeta + i.transferencia);
+        const totalSistema = r2(c.esperado.efectivo + c.esperado.vouchers + (c.esperado.transferencias ?? 0));
+        const totalReporte = r2(c.declarado.efectivo + c.declarado.vouchers + (c.declarado.transferencias ?? 0));
+        const difT = c.diferencia.transferencias ?? 0;
         const dif = c.diferencia.total;
         return (
           <>
@@ -141,6 +173,11 @@ function ReporteDetalle({ id, denominaciones, onVolver }: { id: string; denomina
                   {c.declarado.listaVouchers.length ? c.declarado.listaVouchers.map((x) => <tr key={x.operacion}><td><b>{money(x.monto)}</b></td><td className="mono">{x.operacion}</td></tr>)
                     : <tr><td colSpan={2} style={{ textAlign: 'center', color: 'var(--ink3)' }}>No se reportaron vouchers.</td></tr>}
                 </tbody></table></div>
+                <h4 style={{ marginTop: 18 }}>Transferencias</h4>
+                <div className="nu-rc-scroll"><table className="nu-rc-tab"><thead><tr><th>Importe</th><th># Referencia</th></tr></thead><tbody>
+                  {c.declarado.listaTransferencias?.length ? c.declarado.listaTransferencias.map((x) => <tr key={x.operacion}><td><b>{money(x.monto)}</b></td><td className="mono">{x.operacion}</td></tr>)
+                    : <tr><td colSpan={2} style={{ textAlign: 'center', color: 'var(--ink3)' }}>No se reportaron transferencias.</td></tr>}
+                </tbody></table></div>
               </div>
               <div className="nu-rc-sum">
                 {fila('Fecha', fechaHora(c.fecha))}
@@ -151,7 +188,7 @@ function ReporteDetalle({ id, denominaciones, onVolver }: { id: string; denomina
                 {fila(`Ventas (${v.cantidad})`, '')}
                 {fila('Efectivo', v.efectivo, 'in1')}
                 {fila('Tarjeta', v.tarjeta, 'in1')}
-                {v.transferencia > 0 && fila('Transferencia (no entra en caja)', v.transferencia, 'in1 mut')}
+                {fila('Transferencia', v.transferencia, 'in1')}
                 <div className="sep" />
                 {fila('Total de ventas', enCaja)}
                 {fila('Otros ingresos', otrosIngresos)}
@@ -163,10 +200,11 @@ function ReporteDetalle({ id, denominaciones, onVolver }: { id: string; denomina
                 <div className="hd">Capturado en el corte de caja</div>
                 {fila('Total de efectivo reportado', c.declarado.efectivo)}
                 {fila('Total vouchers reportado', c.declarado.vouchers)}
+                {fila('Total transferencias reportado', c.declarado.transferencias ?? 0)}
                 <div className="nu-rc-bar"><span>Total en el reporte de caja</span><span>{money(totalReporte)}</span></div>
                 <div className={`nu-rc-res ${tonoDif(dif)}`}>
                   <span>{dif === 0 ? 'La caja cuadra' : dif < 0 ? 'Te faltan' : 'Te sobran'}
-                    <small>Efectivo {c.diferencia.efectivo === 0 ? 'cuadra' : `${c.diferencia.efectivo > 0 ? '+' : '−'}${money(Math.abs(c.diferencia.efectivo))}`} · Vouchers {c.diferencia.vouchers === 0 ? 'cuadran' : `${c.diferencia.vouchers > 0 ? '+' : '−'}${money(Math.abs(c.diferencia.vouchers))}`}</small></span>
+                    <small>Efectivo {c.diferencia.efectivo === 0 ? 'cuadra' : `${c.diferencia.efectivo > 0 ? '+' : '−'}${money(Math.abs(c.diferencia.efectivo))}`} · Vouchers {c.diferencia.vouchers === 0 ? 'cuadran' : `${c.diferencia.vouchers > 0 ? '+' : '−'}${money(Math.abs(c.diferencia.vouchers))}`} · Transferencias {difT === 0 ? 'cuadran' : `${difT > 0 ? '+' : '−'}${money(Math.abs(difT))}`}</small></span>
                   <span>{dif === 0 ? money(0) : `${dif > 0 ? '+' : '-'}${money(Math.abs(dif))}`}</span>
                 </div>
               </div>
@@ -237,9 +275,9 @@ function Reportes({ onVer }: { onVer: (id: string) => void }) {
             <div className="nu-tot">
               <div><span>Ventas en efectivo</span><b>{money(e.ventas.efectivo)}</b></div>
               <div><span>Ventas con tarjeta</span><b>{money(e.ventas.tarjeta)}</b></div>
-              {e.ventas.transferencia > 0 && <div><span>Transferencias (no entran en caja)</span><b>{money(e.ventas.transferencia)}</b></div>}
-              <div><span>Otros ingresos / Gastos</span><b>+{money(e.ingresos.efectivo + e.ingresos.tarjeta)} / −{money(e.gastos.efectivo)}</b></div>
-              <div className="big"><span>Total en el sistema</span><b>{money(r2(e.ventas.efectivo + e.ventas.tarjeta + e.ingresos.efectivo + e.ingresos.tarjeta - e.gastos.efectivo))}</b></div>
+              <div><span>Ventas por transferencia</span><b>{money(e.ventas.transferencia)}</b></div>
+              <div><span>Otros ingresos / Gastos</span><b>+{money(r2(e.ingresos.efectivo + e.ingresos.tarjeta + e.ingresos.transferencia))} / −{money(e.gastos.efectivo)}</b></div>
+              <div className="big"><span>Total en el sistema</span><b>{money(r2(e.ventas.efectivo + e.ventas.tarjeta + e.ventas.transferencia + e.ingresos.efectivo + e.ingresos.tarjeta + e.ingresos.transferencia - e.gastos.efectivo))}</b></div>
             </div>
           </section>
         ))}</div>
@@ -258,8 +296,8 @@ function Reportes({ onVer }: { onVer: (id: string) => void }) {
               <td className="dt"><b>{fechaCorta(c.fecha)}</b><small>{horaDe(c.fecha)}</small></td>
               <td>{c.areaNombre}</td>
               <td><div className="huser">{c.registradoNombre ? <><span className="av">{iniciales(c.registradoNombre)}</span>{c.registradoNombre}</> : <span className="none">—</span>}</div></td>
-              <td className="num">{money(r2(c.esperado.efectivo + c.esperado.vouchers))}</td>
-              <td className="num">{money(r2(c.declarado.efectivo + c.declarado.vouchers))}</td>
+              <td className="num">{money(r2(c.esperado.efectivo + c.esperado.vouchers + (c.esperado.transferencias ?? 0)))}</td>
+              <td className="num">{money(r2(c.declarado.efectivo + c.declarado.vouchers + (c.declarado.transferencias ?? 0)))}</td>
               <td className="num"><span className={`nu-dif ${tonoDif(c.diferencia.total)}`}>{resultado(c.diferencia.total)}</span></td>
             </tr>
           )) : <EmptyRow cols={7} title="Sin cortes" text="Aquí verás cada corte con lo registrado en el sistema, lo capturado en caja y la diferencia." />}
@@ -293,7 +331,7 @@ export default function Corte() {
         <section className="dc" style={{ marginBottom: 22 }}>
           <div className="nu-recibo"><div className="ok"><Icon n="check" w={2.4} /></div>
             <h4>Corte {recibo.folio} enviado</h4>
-            <p>{recibo.areaNombre} · {fechaHora(recibo.fecha)} · Reportaste {money(recibo.declarado.efectivo)} en efectivo y {money(recibo.declarado.vouchers)} en vouchers: <b>{money(r2(recibo.declarado.efectivo + recibo.declarado.vouchers))}</b> en total.</p>
+            <p>{recibo.areaNombre} · {fechaHora(recibo.fecha)} · Reportaste {money(recibo.declarado.efectivo)} en efectivo, {money(recibo.declarado.vouchers)} en vouchers y {money(recibo.declarado.transferencias ?? 0)} en transferencias: <b>{money(r2(recibo.declarado.efectivo + recibo.declarado.vouchers + (recibo.declarado.transferencias ?? 0)))}</b> en total.</p>
             <p style={{ marginTop: 6 }}>La administración revisa el resultado.</p>
             <button className="btn glass" style={{ marginTop: 14 }} onClick={() => setRecibo(null)}>Hacer otro corte</button></div>
         </section>
