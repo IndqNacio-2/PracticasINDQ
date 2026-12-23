@@ -81,9 +81,9 @@ export const listarHorarios = async (req: Request, res: Response) => {
     // Recupera automaticamente el extremo del horizonte si el servidor estuvo
     // apagado. El listado sigue disponible si este mantenimiento temporalmente
     // falla; el programador volvera a intentarlo.
-    await mantenerHorizonteSesiones().catch(error => {
+    /* await mantenerHorizonteSesiones().catch(error => {
         console.error('[Horizonte movil:consulta] No se pudieron extender las sesiones:', error);
-    });
+    }); */
 
     const filtro: Record<string, unknown> = {};
     if (fecha) filtro.fecha = fecha;
@@ -99,7 +99,7 @@ export const listarHorariosReservables = async (req: Request, res: Response) => 
         return res.status(400).json({ error: 'La fecha debe tener formato YYYY-MM-DD.' });
     }
 
-    await mantenerHorizonteSesiones();
+    // await mantenerHorizonteSesiones();
     const filtro: Record<string, unknown> = {
         estatus: 'activo',
         visibleReservas: { $ne: false },
@@ -515,9 +515,9 @@ const isoLocal = (d: Date) =>
     `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 export const resumenHorarios = async (_req: Request, res: Response) => {
-    await mantenerHorizonteSesiones().catch(error => {
+    /* await mantenerHorizonteSesiones().catch(error => {
         console.error('[Horizonte movil:resumen] No se pudieron extender las sesiones:', error);
-    });
+    }); */
     const hoy = new Date();
     hoy.setHours(0, 0, 0, 0);
     const lunes = new Date(hoy);

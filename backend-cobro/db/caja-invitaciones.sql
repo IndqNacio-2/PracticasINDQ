@@ -89,6 +89,12 @@ CREATE TABLE IF NOT EXISTS webcobro.cortes_caja (
     correo_enviado     BOOLEAN NOT NULL DEFAULT FALSE
 );
 CREATE INDEX IF NOT EXISTS cortes_caja_area_idx ON webcobro.cortes_caja(area, creado_en DESC);
+-- Transferencias: quien hace el corte captura cada comprobante [{ monto, operacion }] y se coteja
+-- contra las ventas e ingresos por transferencia, igual que los vouchers de tarjeta.
+ALTER TABLE webcobro.cortes_caja ADD COLUMN IF NOT EXISTS transferencias JSONB NOT NULL DEFAULT '[]';
+ALTER TABLE webcobro.cortes_caja ADD COLUMN IF NOT EXISTS transferencias_declarado NUMERIC(12, 2) NOT NULL DEFAULT 0;
+ALTER TABLE webcobro.cortes_caja ADD COLUMN IF NOT EXISTS transferencias_esperado NUMERIC(12, 2) NOT NULL DEFAULT 0;
+ALTER TABLE webcobro.cortes_caja ADD COLUMN IF NOT EXISTS diferencia_transferencias NUMERIC(12, 2) NOT NULL DEFAULT 0;
 
 -- Cada cobro, venta y movimiento queda en un solo corte.
 ALTER TABLE webcobro.pagos ADD COLUMN IF NOT EXISTS corte_id BIGINT REFERENCES webcobro.cortes_caja(id) ON DELETE RESTRICT;

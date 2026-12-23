@@ -285,16 +285,16 @@ export interface ResumenMetodos { cantidad: number; total: number; efectivo: num
 /** Lo que ve quien hace el corte: solo lo que declaró. */
 export interface ReciboCorte {
   idCorte: string; folio: string; area: AreaCaja; areaNombre: string; fecha: string;
-  declarado: { efectivo: number; vouchers: number; cantidadVouchers: number }; mensaje?: string;
+  declarado: { efectivo: number; vouchers: number; cantidadVouchers: number; transferencias?: number; cantidadTransferencias?: number }; mensaje?: string;
 }
 /** Reporte completo del corte (solo administradores). */
 export interface ReporteCorte {
   idCorte: string; folio: string; area: AreaCaja; areaNombre: string; fecha: string; desde: string | null;
   registradoPor: string; registradoNombre: string; nota: string;
-  declarado: { efectivo: number; vouchers: number; denominaciones: Record<string, number>; listaVouchers: { monto: number; operacion: string }[] };
+  declarado: { efectivo: number; vouchers: number; transferencias?: number; denominaciones: Record<string, number>; listaVouchers: { monto: number; operacion: string }[]; listaTransferencias?: { monto: number; operacion: string }[] };
   sistema: { ventas: ResumenMetodos; gastos: ResumenMetodos; ingresos: ResumenMetodos; porUsuario?: VentasUsuario[] };
-  esperado: { efectivo: number; vouchers: number };
-  diferencia: { efectivo: number; vouchers: number; total: number };
+  esperado: { efectivo: number; vouchers: number; transferencias?: number };
+  diferencia: { efectivo: number; vouchers: number; transferencias?: number; total: number };
   correoEnviado: boolean;
   movimientos?: MovimientoCaja[];
   /** Cobros del corte con el importe por método (un pago con varios métodos se reparte). */
@@ -314,7 +314,7 @@ export const caja = {
 };
 export const cortes = {
   configuracion: () => admin.get<{ denominaciones: Denominacion[]; areaPropia: AreaCaja | null }>('/cortes/configuracion'),
-  enviar: (d: { area?: AreaCaja; denominaciones: Record<string, number>; vouchers: { monto: string; operacion: string }[]; nota: string }) => admin.post<ReciboCorte>('/cortes', d),
+  enviar: (d: { area?: AreaCaja; denominaciones: Record<string, number>; vouchers: { monto: string; operacion: string }[]; transferencias: { monto: string; operacion: string }[]; nota: string }) => admin.post<ReciboCorte>('/cortes', d),
   mios: () => admin.get<ReciboCorte[]>('/cortes/mios'),
   reportes: (q: { area?: AreaCaja | ''; desde?: string; hasta?: string } = {}) => admin.get<ReporteCorte[]>(`/cortes?${query(q)}`),
   detalle: (id: string) => admin.get<ReporteCorte>(`/cortes/${id}`),
