@@ -157,7 +157,7 @@ export default function Gastos() {
         </div>
         {f.metodoPago === 'efectivo'
           ? <p className="shint">{f.tipo === 'gasto' ? 'Un gasto en efectivo reduce el efectivo que debe haber en la caja al hacer el corte.' : 'Un ingreso en efectivo aumenta el efectivo que debe haber en la caja al hacer el corte.'}</p>
-          : <p className="shint">{f.metodoPago === 'tarjeta' && f.tipo === 'ingreso' ? 'Un ingreso con tarjeta se coteja con los vouchers del corte.' : 'No cambia el efectivo de la caja; queda registrado para el reporte.'}</p>}
+          : <p className="shint">{f.tipo === 'ingreso' ? `Un ingreso ${f.metodoPago === 'tarjeta' ? 'con tarjeta se coteja con los vouchers' : 'por transferencia se coteja con las transferencias'} del corte.` : 'No cambia el efectivo de la caja; queda registrado para el reporte.'}</p>}
       </Drawer>
     </>
   );

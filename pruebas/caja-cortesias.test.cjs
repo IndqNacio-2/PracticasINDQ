@@ -54,7 +54,8 @@ function baseSimulada() {
       if (/INSERT INTO webcobro.cortes_caja/.test(sql)) {
         const c = { id: estado.cortes.length + 1, folio: args[0], area: args[1], registrado_por: args[2], registrado_nombre: args[3], denominaciones: JSON.parse(args[4]), vouchers: JSON.parse(args[5]),
           efectivo_declarado: args[6], vouchers_declarado: args[7], sistema: JSON.parse(args[8]), efectivo_esperado: args[9], vouchers_esperado: args[10],
-          diferencia_efectivo: args[11], diferencia_vouchers: args[12], diferencia_total: args[13], nota: args[14], desde: args[15], creado_en: new Date(), correo_enviado: false };
+          diferencia_efectivo: args[11], diferencia_vouchers: args[12], diferencia_total: args[13], nota: args[14], desde: args[15], creado_en: new Date(), correo_enviado: false,
+          transferencias: JSON.parse(args[16] ?? '[]'), transferencias_declarado: args[17], transferencias_esperado: args[18], diferencia_transferencias: args[19] };
         estado.cortes.push(c); return { rows: [c] };
       }
       if (/UPDATE webcobro.pagos SET corte_id/.test(sql)) { estado.pagosMarcados.push(...args[1]); return { rows: [] }; }
@@ -118,6 +119,30 @@ test('declaración inválida se rechaza antes de escribir', () => conServidor(as
     assert.equal((await pedir('POST', '/api/cortes', body))[0], 400, JSON.stringify(body));
   }
   assert.equal(estado.cortes.length, 0);
+}));
+
+test('las transferencias se capturan como comprobantes y se cotejan en el corte', () => conServidor(async ({ pedir, estado, caja }) => {
+  // Cálculo puro: ventas e ingresos por transferencia son lo esperado; los gastos no las afectan.
+  const m = (efectivo, tarjeta, transferencia) => ({ cantidad: 1, total: efectivo + tarjeta + transferencia, efectivo, tarjeta, transferencia });
+  const c = caja.comparar(m(1000, 500, 30000), m(0, 0, 9999), m(0, 0, 2000), { efectivo: 1000, totalVouchers: 500, totalTransferencias: 30000 });
+  assert.equal(c.transferenciasEsperado, 32000);
+  assert.equal(c.difTransferencias, -2000);
+  assert.equal(c.difTotal, -2000, 'una transferencia faltante es diferencia del corte');
+
+  // Por la API: recepción declara una transferencia que el sistema no tiene (sobrante de $120).
+  const [st, d] = await pedir('POST', '/api/cortes', {
+    denominaciones: { d500: 1, d50: 1, d20: 2 }, vouchers: [{ monto: '550', operacion: 'OP-1' }],
+    transferencias: [{ monto: '120.50', operacion: 'SPEI-778' }],
+  });
+  assert.equal(st, 201);
+  assert.equal(d.declarado.transferencias, 120.5); assert.equal(d.declarado.cantidadTransferencias, 1);
+  assert.equal(estado.cortes[0].transferencias_esperado, 0); assert.equal(estado.cortes[0].diferencia_transferencias, 120.5);
+  for (const k of ['esperado', 'diferencia', 'sistema']) assert.equal(d[k], undefined, `la respuesta no revela ${k}`);
+  assert.equal(estado.cortes[0].diferencia_total, 120.5, 'efectivo y vouchers cuadran; sobra la transferencia');
+
+  // Referencias repetidas en transferencias se rechazan.
+  const [st2, e] = await pedir('POST', '/api/cortes', { denominaciones: {}, transferencias: [{ monto: '10', operacion: 'R1' }, { monto: '5', operacion: 'r1' }] });
+  assert.equal(st2, 400); assert.match(e.error, /repetido en transferencias/);
 }));
 
 test('aviso por correo a los administradores con el resultado', () => conServidor(async ({ pedir, correos }) => {
